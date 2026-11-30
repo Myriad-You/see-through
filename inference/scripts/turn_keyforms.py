@@ -1660,6 +1660,9 @@ PICTURE_STRIDE = 3
 PICTURE_SMOOTH = 0.5
 PICTURE_FIRST_SMOOTH = 8
 PICTURE_HOLD = 0.05
+# A hat is carried by the affine change its measured points make only when
+# they spread at least this share of its box both ways (refit_lattice).
+WHOLE_SPREAD = 0.05
 
 
 def family_of(name):
@@ -1776,8 +1779,13 @@ def headwear_error(front, keys, side, key, picture, box):
     return edge_distance(rgb, picture, region)
 
 
-def refit_lattice(key, px, py, target, smooth=PICTURE_SMOOTH):
+def refit_lattice(key, px, py, target, smooth=PICTURE_SMOOTH, whole=False):
     """Least squares of a lattice through backward offsets measured at turned points, smooth, held near the old one.
+
+    A piece that moves whole (`whole`: a hat) is held instead near the old one
+    carried by the one affine change the measured points make of it: a brim
+    measured only where it shows past the hair (its two edges) otherwise
+    moves there and stays behind between, and its lining comes apart from it.
 
     Solved by its normal equations: a measured point weighs on the four lattice
     points around it and no other, so the n x n system is summed straight from
@@ -1793,6 +1801,20 @@ def refit_lattice(key, px, py, target, smooth=PICTURE_SMOOTH):
     xs = np.linspace(x0, x1, g); ys = np.linspace(y0, y1, g)
     idx, wts = bilinear_weights(px, py, xs, ys)
     w = wts.astype(np.float32).astype(np.float64)
+    if whole and len(px) >= 3:
+        was = (old[idx] * w[..., None]).sum(1)
+        moved = target.astype(np.float64) - was
+        cx, cy = px.astype(np.float64) - px.mean(), py.astype(np.float64) - py.mean()
+        gx, gy = np.meshgrid(xs, ys)
+        gx, gy = gx.ravel() - px.mean(), gy.ravel() - py.mean()
+        # Measured along a strip (one edge of a brim), how it turns or
+        # stretches across it is not known: then only how far it moved.
+        spread = np.sqrt(np.linalg.eigvalsh(np.cov(np.stack([cx, cy]))).min())
+        if spread < WHOLE_SPREAD * min(x1 - x0, y1 - y0):
+            old = old + moved.mean(0)
+        else:
+            change, *_ = np.linalg.lstsq(np.stack([cx, cy, np.ones_like(cx)], 1), moved, rcond=None)
+            old = old + np.stack([gx, gy, np.ones(n)], 1) @ change
     scale = np.sqrt(len(px) / n)
     L = laplacian(g).astype(np.float64) * (smooth * scale)
     hold = (PICTURE_HOLD * scale) ** 2
@@ -1874,7 +1896,8 @@ def refine_on_picture(front, keys, side, picture, extra, log, own=()):
             inside = (px >= x0) & (px <= x1) & (py >= y0) & (py <= y1)
             if inside.sum() < 200:
                 continue
-            trial[family] = dict(keys[family], **{side: refit_lattice(key, px[inside], py[inside], target[inside], smooth)})
+            whole = any(is_hat(front, name) for name, f, _ in layers if f == family and name in front.layers)
+            trial[family] = dict(keys[family], **{side: refit_lattice(key, px[inside], py[inside], target[inside], smooth, whole)})
             iris = riding_iris(keys, family, side)
             if iris:
                 trial[iris] = dict(keys[iris], **{side: dict(trial[family][side], rides='eye')})

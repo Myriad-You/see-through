@@ -373,6 +373,46 @@ def test_a_body_drawn_anew_is_fitted_as_drawn():
         assert (paths['up'], pictures['up']) == up
         assert said and said[0].startswith('up    body as drawn'), said
 
+def turned_hat(x, y):
+    """How a hat's turn moved it: 6 px right and 3 up, sheared a little."""
+    return np.stack([-6.0 + 0.05 * y, 3.0 - 0.03 * x], -1).astype(np.float32)
+
+
+def brim_measured_at_one_edge(whole, width=20, shear=False, noise=0.0):
+    # A hat's lattice measured only along its left edge (where its brim
+    # shows past the hair).
+    key = dict(box=[0.0, 0.0, 100.0, 100.0], grid=9, back=[0.0] * (9 * 9 * 2))
+    py, px = np.mgrid[0:100:2, 0:width:2].astype(np.float32)
+    px, py = px.ravel(), py.ravel()
+    target = turned_hat(px, py) if shear else np.tile(np.float32([[-6.0, 3.0]]), (len(px), 1))
+    target = target + np.random.default_rng(1).uniform(-noise, noise, target.shape).astype(np.float32)
+    fitted = turn_keyforms.refit_lattice(key, px, py, target, whole=whole)
+    return np.asarray(fitted['back'], np.float32).reshape(9, 9, 2)
+
+
+def test_a_hat_measured_at_one_edge_moves_whole():
+    back = brim_measured_at_one_edge(whole=True)
+    assert np.abs(back[..., 0] + 6).max() < 0.05 and np.abs(back[..., 1] - 3).max() < 0.05
+
+
+def test_a_hat_measured_over_a_side_turns_whole():
+    gy, gx = np.mgrid[0:9, 0:9] * 12.5
+    back = brim_measured_at_one_edge(whole=True, width=60, shear=True)
+    assert np.abs(back - turned_hat(gx, gy)).max() < 0.05
+
+
+def test_a_hat_measured_along_a_strip_only_moves():
+    # Two columns of points say nothing of how the hat turns across them:
+    # with a pixel of noise an affine through them flings its far side away.
+    back = brim_measured_at_one_edge(whole=True, width=4, shear=True, noise=1.0)
+    assert np.abs(back[..., 0] + 6 - 2.5).max() < 3.5 and np.abs(back[..., 1] - 3).max() < 3.5
+
+
+def test_a_part_measured_at_one_edge_stays_behind_where_it_was_not():
+    back = brim_measured_at_one_edge(whole=False)
+    assert np.abs(back[:, 0, 0] + 6).max() < 0.1
+    assert np.abs(back[:, -1, 0] + 6).min() > 1
+
 if __name__ == '__main__':
     for name, test in list(globals().items()):
         if name.startswith('test_'):
