@@ -667,6 +667,13 @@ MISMATCH_DISTANCE = 98
 MIN_MISSING_AREA = 400
 
 
+def placing(sw, sh, W, H):
+    """Where a sw x sh picture lies on the W x H canvas: (x, y, w, h)."""
+    scale = min(W / sw, H / sh)
+    w, h = min(W, int(np.floor(sw * scale + 0.5))), min(H, int(np.floor(sh * scale + 0.5)))
+    return (W - w) // 2, (H - h) // 2, w, h
+
+
 def placed_illustration(path, W, H):
     """
     An illustration where its decomposition put it: scaled by one factor to fit
@@ -676,9 +683,7 @@ def placed_illustration(path, W, H):
     """
     img = np.asarray(Image.open(path).convert('RGBA')).astype(np.float32) / 255
     sh, sw = img.shape[:2]
-    scale = min(W / sw, H / sh)
-    w, h = min(W, int(np.floor(sw * scale + 0.5))), min(H, int(np.floor(sh * scale + 0.5)))
-    x, y = (W - w) // 2, (H - h) // 2
+    x, y, w, h = placing(sw, sh, W, H)
     interpolation = cv2.INTER_AREA if w * h < sw * sh else cv2.INTER_LINEAR
     img = cv2.resize(img, (w, h), interpolation=interpolation) if (w, h) != (sw, sh) else img
     rgb = np.ones((H, W, 3), np.float32)
@@ -3548,11 +3553,156 @@ def host_report():
     return dict(cpu_count=os.cpu_count(), affinity=affinity, cpu_max=quota, cv_threads=cv2.getNumThreads(), blas=blas)
 
 
+# ---------------------------------------------------------------- the body lined up
+
+# A turned drawing moves the head on the body the front has. The image model
+# can move the whole bust as well (upload-1130's raised head: the outfit and
+# the collar ~29 px higher), and keys fitted to it carry that move: the neck
+# came off the collar. A turned picture whose outfit, moved onto the front's by
+# a scale and a shift, comes BODY_EXPLAINED of the way nearer, from BODY_OFF or
+# further off, is put back by that move with its decomposition before
+# anything is fitted. A body drawn anew (turned with the head) no move explains:
+# it is fitted as drawn. Pictures that hold the body (0.03-0.05 off) are not touched.
+BODY_GARMENTS = ('topwear', 'bottomwear', 'legwear', 'footwear')
+BODY_OFF = 0.1
+BODY_EXPLAINED = 0.5
+BODY_SCALE = 0.25
+BODY_BLURS = (8, 4, 2)
+# The affine is taken over the shift only this near a scale of 1.
+BODY_SCALE_REACH = 0.2
+
+
+def body_region(front):
+    """The outfit where nothing else of the front lies over it, short of its edge."""
+    garment = np.zeros((front.H, front.W), bool)
+    other = np.zeros((front.H, front.W), bool)
+    for name in front.order:
+        a = front.layers[name][..., 3]
+        if name.split('-')[0] in BODY_GARMENTS:
+            garment |= a > 0.5
+        else:
+            other |= a > 0.3
+    return cv2.erode((garment & ~other).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+
+
+def body_move(front_picture, picture, region, rect):
+    """
+    (s, tx, ty): where the turned picture has each front point of the outfit,
+    s * p + t; None unmatched. rect: (x, y, w, h), where the turned picture lies
+    on the canvas.
+    """
+    shrink = lambda img: cv2.resize(img, None, fx=BODY_SCALE, fy=BODY_SCALE, interpolation=cv2.INTER_AREA)
+    gray = lambda rgb: shrink(cv2.cvtColor((np.clip(rgb, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)).astype(np.float32) / 255
+    f, t = gray(front_picture), gray(picture)
+    mask = cv2.resize(region.astype(np.uint8), (f.shape[1], f.shape[0]), interpolation=cv2.INTER_NEAREST)
+    drawn = np.zeros(region.shape, np.uint8)
+    x, y, w, h = rect
+    drawn[y:y + h, x:x + w] = 1
+    drawn = cv2.resize(drawn, (f.shape[1], f.shape[0]), interpolation=cv2.INTER_NEAREST)
+    if mask.sum() < 100:
+        return None
+    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 300, 1e-7)
+    # Compared where the front has the outfit and the turned picture is drawn.
+    ecc = lambda sigma, M, motion: cv2.findTransformECCWithMask(cv2.GaussianBlur(f, (0, 0), sigma), cv2.GaussianBlur(t, (0, 0), sigma),
+                                                                mask, drawn, M, motion, criteria, 1)
+    # The shift, coarse to fine; then from it the affine, which alone can
+    # wander off on flat paint: where it does, the shift is the move.
+    M = np.eye(2, 3, dtype=np.float32)
+    for sigma in BODY_BLURS:
+        try:
+            match, M = ecc(sigma, M, cv2.MOTION_TRANSLATION)
+        except cv2.error:
+            return None
+    try:
+        better, affine = ecc(BODY_BLURS[-1], M.copy(), cv2.MOTION_AFFINE)
+        if better > match and np.abs(affine[:, :2] - np.eye(2)).max() < BODY_SCALE_REACH:
+            M = affine
+    except cv2.error:
+        pass
+    # The scale and shift nearest the affine over the outfit.
+    ys, xs = np.nonzero(mask)
+    M = M.astype(np.float64)
+    p = np.stack([xs, ys], 1).astype(np.float64)
+    q = np.stack([M[0, 0] * p[:, 0] + M[0, 1] * p[:, 1] + M[0, 2], M[1, 0] * p[:, 0] + M[1, 1] * p[:, 1] + M[1, 2]], 1)
+    p, q = p / BODY_SCALE, q / BODY_SCALE
+    pc, qc = p.mean(0), q.mean(0)
+    scale = ((p - pc) * (q - qc)).sum() / ((p - pc) ** 2).sum()
+    tx, ty = qc - scale * pc
+    return float(scale), float(tx), float(ty)
+
+
+def moved_back(img, move, rect):
+    """
+    An RGBA canvas (0..1) drawn where the front has it: each pixel p of rect,
+    where the picture lies, taken from s * p + t, its edge carried on past it;
+    none outside it, as the picture has none there.
+    """
+    s, tx, ty = move
+    x, y, w, h = rect
+    piece = cv2.warpAffine(premultiplied(img[y:y + h, x:x + w]), np.float32([[s, 0, s * x + tx - x], [0, s, s * y + ty - y]]), (w, h),
+                           flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+    out = np.zeros_like(img)
+    out[y:y + h, x:x + w] = np.clip(unpremultiply(piece), 0, 1)
+    return out
+
+
+def lined_up(front_path, turned_paths, pictures, folder, log):
+    """turned_paths and pictures, a turn whose whole bust moved put back on the front's body (in folder)."""
+    front = Decomposition(front_path)
+    region = body_region(front)
+    front_picture = placed_illustration(pictures['front'], front.W, front.H)[0]
+    turned_paths, pictures = dict(turned_paths), dict(pictures)
+    for side in list(turned_paths):
+        if side not in pictures:
+            continue
+        picture = placed_illustration(pictures[side], front.W, front.H)[0]
+        sw, sh = Image.open(pictures[side]).size
+        rect = placing(sw, sh, front.W, front.H)
+        move = body_move(front_picture, picture, region, rect)
+        if move is None:
+            continue
+        s, tx, ty = move
+        off = np.abs(picture - front_picture).sum(-1)[region].mean()
+        back = moved_back(np.concatenate([picture, np.ones_like(picture[..., :1])], 2), move, rect)
+        back = back[..., :3] * back[..., 3:4] + (1 - back[..., 3:4])
+        left = np.abs(back - front_picture).sum(-1)[region].mean()
+        ys, xs = np.nonzero(region)
+        cx, cy = xs.mean(), ys.min()
+        note = f'scale {s:.3f}, ({s * cx + tx - cx:+.0f}, {s * cy + ty - cy:+.0f}) px at the collar, outfit {off:.3f} -> {left:.3f} off'
+        if off < BODY_OFF or left > BODY_EXPLAINED * off:
+            log(f'{side:5s} body as drawn: {note}')
+            continue
+        log(f'{side:5s} body put back: {note}')
+        turned = Decomposition(turned_paths[side])
+        for name in turned.order:
+            turned.layers[name] = moved_back(turned.layers[name], move, rect)
+        turned_paths[side] = os.path.join(folder, f'{side}.psd')
+        save_psd(turned, turned_paths[side], flattened=False)
+        # The picture in its own pixels, placed as before: the move between the placements.
+        x, y, w, h = rect
+        place = np.float64([[w / sw, 0, x], [0, h / sh, y], [0, 0, 1]])
+        moved = np.linalg.inv(place) @ np.float64([[s, 0, tx], [0, s, ty], [0, 0, 1]]) @ place
+        image = np.asarray(Image.open(pictures[side]).convert('RGBA')).astype(np.float32) / 255
+        out = cv2.warpAffine(premultiplied(image), moved[:2].astype(np.float32), (sw, sh),
+                             flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+        out = np.clip(unpremultiply(out), 0, 1)
+        pictures[side] = os.path.join(folder, f'{side}.png')
+        Image.fromarray((out * 255 + 0.5).astype(np.uint8), 'RGBA').save(pictures[side])
+    return turned_paths, pictures
+
+
 def turn_keyforms(front_path, turned_paths, log=print, pictures=None):
     """
     Keys and baked front decomposition. turned_paths: {'plus','minus','up','down'}
     -> PSD; pictures, optional: the same with 'front', the illustrations decomposed.
     """
+    with tempfile.TemporaryDirectory() as folder:
+        if pictures:
+            turned_paths, pictures = lined_up(front_path, turned_paths, pictures, folder, log)
+        return _turn_keyforms(front_path, turned_paths, log, pictures)
+
+
+def _turn_keyforms(front_path, turned_paths, log, pictures):
     front = Decomposition(front_path)
     turned = {side: Decomposition(p) for side, p in turned_paths.items()}
     for side, t in turned.items():

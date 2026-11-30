@@ -1,12 +1,15 @@
 '''
 turn_keyforms.restore_ornaments on made-up decompositions: python test_turn_keyforms.py
 '''
+import os
 import os.path as osp
 import sys
+import tempfile
 
 sys.path.insert(0, osp.dirname(osp.abspath(__file__)))
 
 import numpy as np
+from PIL import Image
 
 import turn_keyforms
 
@@ -273,6 +276,102 @@ def test_hair_tied_on_one_side_or_none_stays_as_fitted():
         turn_keyforms.carry_hanging_hair(front, keys, quiet)
         assert [keys['back-hair'][s]['back'] for s in ('plus', 'minus')] == before, ties
 
+
+BUST = 400
+# The outfit runs on past the picture, as a bust's does.
+OUTFIT = [((60, 260, 340, 440), (0.85, 0.85, 0.9)), ((150, 260, 250, 330), (0.15, 0.12, 0.12)),
+          ((90, 300, 120, 440), (0.6, 0.3, 0.3)), ((280, 300, 310, 440), (0.6, 0.3, 0.3)),
+          ((150, 345, 250, 352), (0.9, 0.5, 0.2)), ((60, 370, 340, 376), (0.5, 0.5, 0.55))]
+FACE = (140, 100, 260, 230)
+
+
+def bust(folder, name, moved=(0, 0), raised=0, height=BUST, outfit=OUTFIT):
+    """
+    A made-up bust (outfit from y 260, face above it) drawn moved by `moved`
+    with the face raised `raised` px more on it, on a picture `height` px high
+    (centred on the BUST canvas, as See-through places it): its decomposition
+    and picture, saved.
+    """
+    dx, dy = moved
+    top = (BUST - height) // 2
+    picture = np.ones((height, BUST, 3), np.float32)
+    layers = {'topwear': np.zeros((BUST, BUST, 4), np.float32), 'face': np.zeros((BUST, BUST, 4), np.float32)}
+
+    def draw(name, box, rgb):
+        x0, y0, x1, y1 = box
+        x0, x1 = max(0, x0 + dx), min(BUST, x1 + dx)
+        y0, y1 = max(top, y0 + dy), min(top + height, y1 + dy)
+        layers[name][y0:y1, x0:x1] = rgb + (1.0,)
+        picture[y0 - top:y1 - top, x0:x1] = rgb
+    for box, rgb in outfit:
+        draw('topwear', box, rgb)
+    x0, y0, x1, y1 = FACE
+    draw('face', (x0, y0 - raised, x1, y1 - raised), SKIN)
+    made = Made(list(layers.items()))
+    made.W = made.H = BUST
+    psd, png = osp.join(folder, f'{name}.psd'), osp.join(folder, f'{name}.png')
+    turn_keyforms.save_psd(made, psd, flattened=False)
+    Image.fromarray((picture * 255 + 0.5).astype(np.uint8)).save(png)
+    return psd, png
+
+
+def line_up(folder, front, up):
+    """turn_keyforms.lined_up on the front and one raised turn, into a folder of its own."""
+    lined = osp.join(folder, 'lined')
+    os.mkdir(lined)
+    return turn_keyforms.lined_up(front[0], {'up': up[0]}, {'front': front[1], 'up': up[1]}, lined, quiet)
+
+
+def test_a_turn_that_moved_the_whole_bust_is_put_back_on_the_body():
+    with tempfile.TemporaryDirectory() as folder:
+        up = bust(folder, 'up', moved=(4, -20), raised=15)
+        paths, pictures = line_up(folder, bust(folder, 'front'), up)
+        assert (paths['up'], pictures['up']) != up
+        turned = turn_keyforms.Decomposition(paths['up'])
+        ys, xs = np.nonzero(turned.layers['face'][..., 3] > 0.5)
+        # The face keeps its own move on the body; the body's is taken off.
+        assert abs(ys.min() - (FACE[1] - 15)) <= 2 and abs(xs.min() - FACE[0]) <= 2, (xs.min(), ys.min())
+        ys, _ = np.nonzero(turned.layers['topwear'][..., 3] > 0.5)
+        assert abs(ys.min() - 260) <= 2, ys.min()
+        picture = turn_keyforms.placed_illustration(pictures['up'], BUST, BUST)[0]
+        assert np.abs(picture[245:257, 200] - 1).max() < 0.1 and picture[264:270, 200].max() < 0.3
+
+
+def test_a_picture_narrower_than_the_canvas_is_put_back_where_it_lies():
+    # A picture placed with margins over and under it: the turn and its
+    # picture are put back alike, and neither runs on into the margin.
+    with tempfile.TemporaryDirectory() as folder:
+        up = bust(folder, 'up', moved=(4, -20), raised=15, height=300)
+        paths, pictures = line_up(folder, bust(folder, 'front', height=300), up)
+        turned = turn_keyforms.Decomposition(paths['up'])
+        ys, _ = np.nonzero(turned.layers['topwear'][..., 3] > 0.5)
+        assert abs(ys.min() - 260) <= 2 and ys.max() == 349, (ys.min(), ys.max())
+        picture, art = turn_keyforms.placed_illustration(pictures['up'], BUST, BUST)
+        assert not art[350:].any() and picture[300, 200].max() < 0.95
+        drawn = turned.composite()
+        assert np.abs(drawn[60:340] - picture[60:340]).sum(-1).mean() < 0.05
+
+
+def test_a_turn_that_kept_the_body_is_fitted_as_drawn():
+    with tempfile.TemporaryDirectory() as folder:
+        up = bust(folder, 'up', raised=15)
+        assert line_up(folder, bust(folder, 'front'), up) == ({'up': up[0]}, {'front': osp.join(folder, 'front.png'), 'up': up[1]})
+
+
+def test_a_body_drawn_anew_is_fitted_as_drawn():
+    # Recut (a wider neckline, the straps and stripes elsewhere), the outfit is
+    # far off and no move brings it near: it is not taken for a moved one.
+    anew = [OUTFIT[0], ((115, 255, 285, 350), OUTFIT[1][1]), ((60, 300, 85, 440), OUTFIT[2][1]),
+            ((315, 300, 340, 440), OUTFIT[3][1]), ((110, 385, 290, 392), OUTFIT[4][1]), ((60, 320, 340, 326), OUTFIT[5][1])]
+    said = []
+    with tempfile.TemporaryDirectory() as folder:
+        up = bust(folder, 'up', moved=(4, -20), outfit=anew)
+        lined = osp.join(folder, 'lined')
+        os.mkdir(lined)
+        front = bust(folder, 'front')
+        paths, pictures = turn_keyforms.lined_up(front[0], {'up': up[0]}, {'front': front[1], 'up': up[1]}, lined, said.append)
+        assert (paths['up'], pictures['up']) == up
+        assert said and said[0].startswith('up    body as drawn'), said
 
 if __name__ == '__main__':
     for name, test in list(globals().items()):
