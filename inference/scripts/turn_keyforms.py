@@ -1782,10 +1782,11 @@ def headwear_error(front, keys, side, key, picture, box):
 def refit_lattice(key, px, py, target, smooth=PICTURE_SMOOTH, whole=False):
     """Least squares of a lattice through backward offsets measured at turned points, smooth, held near the old one.
 
-    A piece that moves whole (`whole`: a hat) is held instead near the old one
-    carried by the one affine change the measured points make of it: a brim
-    measured only where it shows past the hair (its two edges) otherwise
-    moves there and stays behind between, and its lining comes apart from it.
+    A piece that moves whole (`whole`: a hat) takes only the one affine change
+    the measured points make of it: a brim measured only where it shows past
+    the hair (its two edges) otherwise moves there and stays behind between,
+    and its lining comes apart from it; and a lattice fitted cell by cell to
+    the flow over a plain white hat crumples, its edge drawn in steps.
 
     Solved by its normal equations: a measured point weighs on the four lattice
     points around it and no other, so the n x n system is summed straight from
@@ -1801,20 +1802,21 @@ def refit_lattice(key, px, py, target, smooth=PICTURE_SMOOTH, whole=False):
     xs = np.linspace(x0, x1, g); ys = np.linspace(y0, y1, g)
     idx, wts = bilinear_weights(px, py, xs, ys)
     w = wts.astype(np.float32).astype(np.float64)
-    if whole and len(px) >= 3:
+    if whole:
         was = (old[idx] * w[..., None]).sum(1)
         moved = target.astype(np.float64) - was
         cx, cy = px.astype(np.float64) - px.mean(), py.astype(np.float64) - py.mean()
-        gx, gy = np.meshgrid(xs, ys)
-        gx, gy = gx.ravel() - px.mean(), gy.ravel() - py.mean()
         # Measured along a strip (one edge of a brim), how it turns or
         # stretches across it is not known: then only how far it moved.
-        spread = np.sqrt(np.linalg.eigvalsh(np.cov(np.stack([cx, cy]))).min())
+        spread = np.sqrt(max(np.linalg.eigvalsh(np.cov(np.stack([cx, cy]))).min(), 0.0)) if len(px) >= 3 else 0.0
         if spread < WHOLE_SPREAD * min(x1 - x0, y1 - y0):
             old = old + moved.mean(0)
         else:
+            gx, gy = np.meshgrid(xs, ys)
+            gx, gy = gx.ravel() - px.mean(), gy.ravel() - py.mean()
             change, *_ = np.linalg.lstsq(np.stack([cx, cy, np.ones_like(cx)], 1), moved, rcond=None)
             old = old + np.stack([gx, gy, np.ones(n)], 1) @ change
+        return dict(key, back=[float(v) for v in old.astype(np.float32).reshape(-1)])
     scale = np.sqrt(len(px) / n)
     L = laplacian(g).astype(np.float64) * (smooth * scale)
     hold = (PICTURE_HOLD * scale) ** 2

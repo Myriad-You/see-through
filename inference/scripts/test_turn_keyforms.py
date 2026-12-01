@@ -408,6 +408,15 @@ def test_a_hat_measured_along_a_strip_only_moves():
     assert np.abs(back[..., 0] + 6 - 2.5).max() < 3.5 and np.abs(back[..., 1] - 3).max() < 3.5
 
 
+def test_a_hat_measured_over_flow_that_wanders_stays_one_piece():
+    # Flow over a plain white hat wanders by pixels from point to point; the
+    # hat takes the one affine change it makes, not a crumpled lattice.
+    back = brim_measured_at_one_edge(whole=True, width=100, shear=True, noise=3.0)
+    gy, gx = np.mgrid[0:9, 0:9] * 12.5
+    assert np.abs(np.diff(back, 2, axis=0)).max() < 1e-3 and np.abs(np.diff(back, 2, axis=1)).max() < 1e-3
+    assert np.abs(back - turned_hat(gx, gy)).max() < 0.5
+
+
 def test_a_part_measured_at_one_edge_stays_behind_where_it_was_not():
     back = brim_measured_at_one_edge(whole=False)
     assert np.abs(back[:, 0, 0] + 6).max() < 0.1
