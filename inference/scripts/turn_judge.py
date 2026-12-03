@@ -17,6 +17,14 @@ decompositions and pictures. Thresholds calibrated on 20 reference sets
   (1.18 on one).
 - body: the share of the outfit, uncovered by hair or hands in either drawing,
   that changed. Only a body drawn anew passes the bound (0.02-0.20 seen).
+- eyes: how open the eyes are, turned over front: the eye whites and irises
+  over the face, or the irises alone over the face when that is higher (a
+  decomposition now and then drops an open eye's white: one such turn
+  measures 0.37 with the whites, 0.91 by the irises alone). 104 turned drawings of 26 sets with the eyes as the
+  front has them (2026-12-03): 0.53-1.25, lowest on a lowered head
+  (0.53-0.75), turns 0.56 and up. Closed eyes leave only lashes (0). Eyes
+  drawn closed on the front (whites and irises under 1.5% of the face) must
+  stay closed; opened, they are a fault as well.
 
     turn_judge.py <front.psd> <plus.psd> <minus.psd> <up.psd> <down.psd>
                   <front.png> <plus.png> <minus.png> <up.png> <down.png>
@@ -33,6 +41,9 @@ SIDES = ('plus', 'minus', 'up', 'down')
 FRINGE_MAX = 1.25
 HEAD_RANGE = (0.80, 1.12)
 BODY_MAX = 0.25
+EYES_MIN = 0.35
+# Eye whites and irises under this share of the face: the eyes are drawn closed (open fronts: 5-14%).
+EYES_SHUT = 0.015
 # A pixel this far (sum of channel differences) from the front picture's has changed.
 CHANGED = 60
 
@@ -100,12 +111,35 @@ def body_changed(front, turned, front_picture, turned_picture):
     return float((np.abs(b - a).sum(-1) > CHANGED)[keep].mean())
 
 
+def _eyes(layers):
+    """(eye whites and irises, irises) over the face, or None without a face."""
+    face = layers.area('face')
+    if not face:
+        return None
+    return (layers.area('eyewhite') + layers.area('irides')) / face, layers.area('irides') / face
+
+
+def eyes_kept(front, turned):
+    """
+    (turned eyes' openness over the front's, whether eyes drawn closed were
+    opened). Against closed front eyes the openness is the turned eyes' over
+    EYES_SHUT, None when both are closed or a face is missing.
+    """
+    f, t = _eyes(front), _eyes(turned)
+    if f is None or t is None:
+        return None, False
+    if f[0] < EYES_SHUT:
+        return (None, False) if t[0] < EYES_SHUT else (t[0] / EYES_SHUT, True)
+    return max(t[0] / f[0], t[1] / f[1] if f[1] else 0.0), False
+
+
 def judge_side(side, front, turned, front_picture=None, turned_picture=None):
     """One turned drawing's measures and the faults they show (empty: fit it as drawn)."""
     fringe = turned.area('front hair') / front.area('front hair') if front.area('front hair') else None
     hf, ht = front.head_height(), turned.head_height()
     head = ht / hf if hf and ht else None
     body = body_changed(front, turned, front_picture, turned_picture) if front_picture and turned_picture else None
+    eyes, opened = eyes_kept(front, turned)
     faults = []
     if fringe is not None and fringe > FRINGE_MAX:
         faults.append('fringe')
@@ -113,11 +147,14 @@ def judge_side(side, front, turned, front_picture=None, turned_picture=None):
         faults.append('head')
     if body is not None and body > BODY_MAX:
         faults.append('body')
+    if opened or (eyes is not None and eyes < EYES_MIN):
+        faults.append('eyes')
     # How far past the bounds, to choose between two drawings of one side.
     badness = (max(0.0, (fringe or 0) - FRINGE_MAX) / FRINGE_MAX
                + (max(0.0, HEAD_RANGE[0] - head, head - HEAD_RANGE[1]) if head is not None else 0.0)
-               + max(0.0, (body or 0) - BODY_MAX))
-    return dict(fringe=fringe, head=head, body=body, faults=faults, badness=round(badness, 4))
+               + max(0.0, (body or 0) - BODY_MAX)
+               + (1.0 if opened else max(0.0, EYES_MIN - eyes) / EYES_MIN if eyes is not None else 0.0))
+    return dict(fringe=fringe, head=head, body=body, eyes=eyes, faults=faults, badness=round(badness, 4))
 
 
 def judge(front_psd, turned_psds, front_png=None, turned_pngs=None):

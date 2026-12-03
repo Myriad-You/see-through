@@ -326,9 +326,10 @@ def check_turns(front_psd, front_png, right_png, left_png, up_png, down_png):
 def judge_turn(front_psd, turned_psd, front_png, turned_png, side):
     """
     Whether one turned drawing keeps what a turn keeps (turn_judge.py): its
-    fringe, its head's size and the body as the front drawing has them,
-    measured on the decompositions and pictures. {fringe, head, body, faults,
-    badness}; a caller draws a faulty one again before fitting. CPU only.
+    fringe, its head's size, the body and how open the eyes are as the front
+    drawing has them, measured on the decompositions and pictures. {fringe,
+    head, body, eyes, faults, badness}; a caller draws a faulty one again
+    before fitting. CPU only.
     """
     import turn_judge
 
