@@ -1,7 +1,9 @@
 """
-Every endpoint's answer ends with a receipt, {"gpu_ms": n}: the milliseconds
-the call held a GPU. It is one more output after the endpoint's own, so a
-client that reads the answer by position finds everything where it was.
+Every named endpoint's answer ends with a receipt, {"gpu_ms": n}: the
+milliseconds the call held a GPU. It is one more output after the endpoint's
+own, so a client that reads the answer by position finds everything where it
+was. The demo's legacy `inference` endpoint answers without one; a client
+finding none times the call by the wall clock.
 
 A GPU endpoint is timed beneath its allocation (`held_gpu` under
 `spaces.GPU`), so the wait for a GPU and the hand-over to the GPU process are
