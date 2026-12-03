@@ -614,6 +614,15 @@ def figure_stitch(image, whole_psd, upper_psd, middle_psd, lower_psd, tiles):
 # pipelines in this process, so they take turns: GPU_AT_ONCE=1 there.
 GPU_AT_ONCE = int(os.environ.get("GPU_AT_ONCE", "6"))
 LIGHT_AT_ONCE = 4
+# GPU_QUEUE=1 (that same machine): every decomposition and refine wait in one
+# line of their own, GPU_AT_ONCE at a time, since they share the pipelines and
+# the scratch directory. Unset (ZeroGPU), each keeps a line of its own.
+GPU_QUEUE = os.environ.get("GPU_QUEUE") == "1"
+
+
+def gpu_queue(**own):
+    """A GPU endpoint's concurrency: its own, or the one shared line."""
+    return dict(concurrency_id="gpu", concurrency_limit=GPU_AT_ONCE) if GPU_QUEUE else own
 
 
 with gr.Blocks(title="See-through: Layer Decomposition") as demo:
@@ -658,6 +667,7 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
         fn=inference,
         inputs=[input_image, resolution, seed, tblr_split],
         outputs=[psd_output, gallery_output],
+        **gpu_queue(),
     )
     gr.Examples(
         examples=[["common/assets/test_image.png", 768, 42, False]],
@@ -686,7 +696,7 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
             fn=decompose,
             inputs=[canvas_image, canvas_size, canvas_seed, canvas_split, canvas_scale, canvas_condition],
             outputs=[canvas_psd, canvas_gallery, canvas_depth],
-            receipt=receipt, api_name="decompose", concurrency_limit=GPU_AT_ONCE,
+            receipt=receipt, api_name="decompose", **gpu_queue(concurrency_limit=GPU_AT_ONCE),
         )
         lean_tags = gr.Textbox(value="front hair,back hair,head,neck,neckwear", label="Body tags (lean)")
         lean_steps = gr.Slider(minimum=10, maximum=30, value=30, step=1, label="Steps (lean)")
@@ -695,7 +705,7 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
             fn=decompose_lean,
             inputs=[canvas_image, canvas_size, canvas_seed, canvas_split, lean_tags, lean_steps],
             outputs=[canvas_psd, canvas_gallery, canvas_depth],
-            receipt=receipt, api_name="decompose_lean", concurrency_limit=GPU_AT_ONCE,
+            receipt=receipt, api_name="decompose_lean", **gpu_queue(concurrency_limit=GPU_AT_ONCE),
         )
         canvas_hair = gr.Radio(choices=["canvas", "head"], value="head", label="Hair pass")
         canvas_hair_btn = gr.Button("Run with hair pass")
@@ -703,7 +713,7 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
             fn=decompose_hair,
             inputs=[canvas_image, canvas_size, canvas_seed, canvas_split, canvas_hair],
             outputs=[canvas_psd, canvas_gallery, canvas_depth],
-            receipt=receipt, api_name="decompose_hair", concurrency_limit=GPU_AT_ONCE,
+            receipt=receipt, api_name="decompose_hair", **gpu_queue(concurrency_limit=GPU_AT_ONCE),
         )
 
     with gr.Tab("Hidden region"):
@@ -729,7 +739,7 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
             fn=refine,
             inputs=[refine_image, refine_canvas, refine_target, refine_modes, refine_seeds, refine_condition, refine_hint],
             outputs=[refine_zip, refine_gallery, refine_stats],
-            receipt=receipt, api_name="refine",
+            receipt=receipt, api_name="refine", **gpu_queue(),
         )
 
     with gr.Tab("Turn keyforms"):
