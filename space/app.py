@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.join(_root, "common"))
 
 from PIL import Image
 
+import metered
+
 # The passes hand each other their parts as PNG files (about fifty written and read back for one
 # decomposition) and nothing keeps them. Written with little compression they are the same pixels,
 # several times as fast: nine seconds of a decomposition's GPU time went to compressing them.
@@ -206,6 +208,7 @@ def inference(image: Image.Image, resolution: int = 768, seed: int = 42, tblr_sp
 
 
 @spaces.GPU(duration=240)
+@metered.held_gpu
 def decompose(image: Image.Image, canvas: str = "1088x1664", seed: int = 42, tblr_split: bool = True,
               output_scale: int = 1, size_condition: str = "trained"):
     """
@@ -222,6 +225,7 @@ def decompose(image: Image.Image, canvas: str = "1088x1664", seed: int = 42, tbl
 
 
 @spaces.GPU(duration=180)
+@metered.held_gpu
 def decompose_lean(image: Image.Image, canvas: str = "1088x1664", seed: int = 42, tblr_split: bool = True,
                    body_tags: str = "front hair,back hair,head,neck,neckwear", steps: int = 30):
     """
@@ -237,6 +241,7 @@ def decompose_lean(image: Image.Image, canvas: str = "1088x1664", seed: int = 42
 
 
 @spaces.GPU(duration=300)
+@metered.held_gpu
 def decompose_hair(image: Image.Image, canvas: str = "1088x1664", seed: int = 42, tblr_split: bool = True,
                    hair_pass: str = "head"):
     """
@@ -250,6 +255,7 @@ def decompose_hair(image: Image.Image, canvas: str = "1088x1664", seed: int = 42
 
 
 @spaces.GPU(duration=300)
+@metered.held_gpu
 def refine(image: Image.Image, canvas: str = "", target: str = "back hair", modes: str = "repaint,peel,hint",
            seeds: str = "1,2", size_condition: str = "trained", hint: Image.Image = None):
     """
@@ -609,6 +615,8 @@ LIGHT_AT_ONCE = 4
 
 
 with gr.Blocks(title="See-through: Layer Decomposition") as demo:
+    # Every endpoint's last output: {"gpu_ms": n} (metered.py).
+    receipt = gr.JSON(visible=False)
     gr.Markdown(
         "# See-through: Single-image Layer Decomposition for Anime Characters\n\n"
         '<a href="https://github.com/shitagaki-lab/see-through" target="_blank">GitHub</a> | '
@@ -672,28 +680,28 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
                 canvas_psd = gr.File(label="Download layered PSD")
                 canvas_gallery = gr.Gallery(label="Separated layers", columns=4, height="auto")
                 canvas_depth = gr.File(label="Depth PSD (each layer's depth, 0 near)")
-        canvas_btn.click(
+        metered.click(canvas_btn,
             fn=decompose,
             inputs=[canvas_image, canvas_size, canvas_seed, canvas_split, canvas_scale, canvas_condition],
             outputs=[canvas_psd, canvas_gallery, canvas_depth],
-            api_name="decompose", concurrency_limit=GPU_AT_ONCE,
+            receipt=receipt, api_name="decompose", concurrency_limit=GPU_AT_ONCE,
         )
         lean_tags = gr.Textbox(value="front hair,back hair,head,neck,neckwear", label="Body tags (lean)")
         lean_steps = gr.Slider(minimum=10, maximum=30, value=30, step=1, label="Steps (lean)")
         lean_btn = gr.Button("Run lean")
-        lean_btn.click(
+        metered.click(lean_btn,
             fn=decompose_lean,
             inputs=[canvas_image, canvas_size, canvas_seed, canvas_split, lean_tags, lean_steps],
             outputs=[canvas_psd, canvas_gallery, canvas_depth],
-            api_name="decompose_lean", concurrency_limit=GPU_AT_ONCE,
+            receipt=receipt, api_name="decompose_lean", concurrency_limit=GPU_AT_ONCE,
         )
         canvas_hair = gr.Radio(choices=["canvas", "head"], value="head", label="Hair pass")
         canvas_hair_btn = gr.Button("Run with hair pass")
-        canvas_hair_btn.click(
+        metered.click(canvas_hair_btn,
             fn=decompose_hair,
             inputs=[canvas_image, canvas_size, canvas_seed, canvas_split, canvas_hair],
             outputs=[canvas_psd, canvas_gallery, canvas_depth],
-            api_name="decompose_hair", concurrency_limit=GPU_AT_ONCE,
+            receipt=receipt, api_name="decompose_hair", concurrency_limit=GPU_AT_ONCE,
         )
 
     with gr.Tab("Hidden region"):
@@ -715,11 +723,11 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
                 refine_zip = gr.File(label="Download results")
                 refine_gallery = gr.Gallery(label="Target layer", columns=4, height="auto")
                 refine_stats = gr.JSON(label="Untextured share of the hidden region")
-        refine_btn.click(
+        metered.click(refine_btn,
             fn=refine,
             inputs=[refine_image, refine_canvas, refine_target, refine_modes, refine_seeds, refine_condition, refine_hint],
             outputs=[refine_zip, refine_gallery, refine_stats],
-            api_name="refine",
+            receipt=receipt, api_name="refine",
         )
 
     with gr.Tab("Turn keyforms"):
@@ -746,31 +754,31 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
             with gr.Column(scale=2):
                 key_json = gr.File(label="Keyforms JSON")
                 key_psd = gr.File(label="Baked front PSD")
-        key_btn.click(
+        metered.click(key_btn,
             fn=keyforms,
             inputs=[key_front, key_right, key_left, key_up, key_down, pic_front, pic_right, pic_left, pic_up, pic_down],
             outputs=[key_json, key_psd],
-            api_name="keyforms",
+            receipt=receipt, api_name="keyforms",
         )
         with gr.Row():
             check_psd = gr.File(label="Decomposition PSD to check")
             check_json = gr.JSON(label="Check")
         check_btn = gr.Button("Check")
-        check_btn.click(fn=check, inputs=[check_psd], outputs=[check_json], api_name="check", concurrency_limit=LIGHT_AT_ONCE)
+        metered.click(check_btn, fn=check, inputs=[check_psd], outputs=[check_json], receipt=receipt, api_name="check", concurrency_limit=LIGHT_AT_ONCE)
         with gr.Row():
             hf_front = gr.File(label="Front decomposition PSD")
             hf_turned = gr.File(label="One turned decomposition PSD")
             hf_json = gr.JSON(label="Front hair fit")
         hf_btn = gr.Button("Front hair fit")
-        hf_btn.click(fn=hair_fit, inputs=[hf_front, hf_turned], outputs=[hf_json], api_name="hair_fit",
+        metered.click(hf_btn, fn=hair_fit, inputs=[hf_front, hf_turned], outputs=[hf_json], receipt=receipt, api_name="hair_fit",
                      concurrency_limit=LIGHT_AT_ONCE)
         turns_json = gr.JSON(label="Turned pictures")
         turns_btn = gr.Button("Check the turned pictures (front PSD and pictures above)")
-        turns_btn.click(
+        metered.click(turns_btn,
             fn=check_turns,
             inputs=[key_front, pic_front, pic_right, pic_left, pic_up, pic_down],
             outputs=[turns_json],
-            api_name="check_turns", concurrency_limit=LIGHT_AT_ONCE,
+            receipt=receipt, api_name="check_turns", concurrency_limit=LIGHT_AT_ONCE,
         )
         with gr.Row():
             judge_psd = gr.File(label="One turned decomposition", file_types=[".psd"])
@@ -778,11 +786,11 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
             judge_side = gr.Dropdown(["plus", "minus", "up", "down"], value="plus", label="Side")
             judge_json = gr.JSON(label="Judged")
         judge_btn = gr.Button("Judge it against the front (front PSD and picture above)")
-        judge_btn.click(
+        metered.click(judge_btn,
             fn=judge_turn,
             inputs=[key_front, judge_psd, pic_front, judge_png, judge_side],
             outputs=[judge_json],
-            api_name="judge_turn", concurrency_limit=LIGHT_AT_ONCE,
+            receipt=receipt, api_name="judge_turn", concurrency_limit=LIGHT_AT_ONCE,
         )
 
     with gr.Tab("Figure head"):
@@ -802,19 +810,19 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
                 fig_found = gr.JSON(label="Head box")
                 fig_crop = gr.File(label="Head picture")
                 fig_out_json = gr.File(label="Keyforms on the figure")
-        fig_btn.click(fn=figure_head, inputs=[fig_psd, fig_image], outputs=[fig_found, fig_crop], api_name="figure_head", concurrency_limit=LIGHT_AT_ONCE)
-        keys_btn.click(
+        metered.click(fig_btn, fn=figure_head, inputs=[fig_psd, fig_image], outputs=[fig_found, fig_crop], receipt=receipt, api_name="figure_head", concurrency_limit=LIGHT_AT_ONCE)
+        metered.click(keys_btn,
             fn=figure_keys,
             inputs=[fig_image, fig_psd, fig_keys, fig_box],
             outputs=[fig_out_json],
-            api_name="figure_keys", concurrency_limit=LIGHT_AT_ONCE,
+            receipt=receipt, api_name="figure_keys", concurrency_limit=LIGHT_AT_ONCE,
         )
         with gr.Row():
             hair_head = gr.File(label="Head's decomposition (baked, front hair in locks)", file_types=[".psd"])
             hair_keys = gr.File(label="Keys placed on the figure", file_types=[".json"])
             hair_btn = gr.Button("Take the head's hair")
             hair_out = gr.File(label="Figure with the head's hair")
-        hair_btn.click(fn=figure_hair, inputs=[fig_psd, hair_head, hair_keys], outputs=[hair_out], api_name="figure_hair")
+        metered.click(hair_btn, fn=figure_hair, inputs=[fig_psd, hair_head, hair_keys], outputs=[hair_out], receipt=receipt, api_name="figure_hair")
 
     with gr.Tab("Figure tiles"):
         gr.Markdown(
@@ -840,11 +848,11 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
                 plan_middle = gr.File(label="Middle tile picture")
                 plan_lower = gr.File(label="Lower tile picture")
                 st_out = gr.File(label="Figure PSD")
-        up_btn.click(fn=upscale, inputs=[up_in], outputs=[up_out], api_name="upscale")
-        plan_btn.click(fn=figure_plan, inputs=[plan_psd, up_in], outputs=[plan_json, plan_upper, plan_middle, plan_lower],
-                       api_name="figure_plan", concurrency_limit=LIGHT_AT_ONCE)
-        st_btn.click(fn=figure_stitch, inputs=[up_in, plan_psd, st_upper, st_middle, st_lower, st_plan], outputs=[st_out],
-                     api_name="figure_stitch")
+        metered.click(up_btn, fn=upscale, inputs=[up_in], outputs=[up_out], receipt=receipt, api_name="upscale")
+        metered.click(plan_btn, fn=figure_plan, inputs=[plan_psd, up_in], outputs=[plan_json, plan_upper, plan_middle, plan_lower],
+                       receipt=receipt, api_name="figure_plan", concurrency_limit=LIGHT_AT_ONCE)
+        metered.click(st_btn, fn=figure_stitch, inputs=[up_in, plan_psd, st_upper, st_middle, st_lower, st_plan], outputs=[st_out],
+                     receipt=receipt, api_name="figure_stitch")
 
     with gr.Tab("Body turn"):
         gr.Markdown(
@@ -863,8 +871,8 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
                 bt_btn = gr.Button("Key the body turn", variant="primary")
             with gr.Column(scale=2):
                 bt_out = gr.File(label="Body turn keys JSON")
-        bt_btn.click(fn=body_keys, inputs=[bt_figure, bt_right_psd, bt_left_psd, bt_right_png, bt_left_png, bt_image, bt_mode],
-                     outputs=[bt_out], api_name="body_keys")
+        metered.click(bt_btn, fn=body_keys, inputs=[bt_figure, bt_right_psd, bt_left_psd, bt_right_png, bt_left_png, bt_image, bt_mode],
+                     outputs=[bt_out], receipt=receipt, api_name="body_keys")
 
 if __name__ == "__main__":
     demo.launch()
