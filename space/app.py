@@ -610,7 +610,9 @@ def figure_stitch(image, whole_psd, upper_psd, middle_psd, lower_psd, tiles):
 # figure's twelve) need not wait in line for one another; the light checks
 # each decode a PSD or two on the CPU. The fits (keyforms, body_keys), the
 # stitching and the enlarging fill the container's CPUs alone and stay at one.
-GPU_AT_ONCE = 6
+# On a machine with a GPU of its own the decompositions share one set of
+# pipelines in this process, so they take turns: GPU_AT_ONCE=1 there.
+GPU_AT_ONCE = int(os.environ.get("GPU_AT_ONCE", "6"))
 LIGHT_AT_ONCE = 4
 
 
