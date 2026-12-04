@@ -422,6 +422,64 @@ def test_a_part_measured_at_one_edge_stays_behind_where_it_was_not():
     assert np.abs(back[:, 0, 0] + 6).max() < 0.1
     assert np.abs(back[:, -1, 0] + 6).min() > 1
 
+def test_side_threads_all_turns_unless_capped():
+    assert turn_keyforms.side_threads(4, '') == 4
+    assert turn_keyforms.side_threads(4, '2') == 2
+    assert turn_keyforms.side_threads(4, '9') == 4
+    for nonsense in ('0', '-1', 'two', '1.5'):
+        assert turn_keyforms.side_threads(4, nonsense) == 4
+    assert turn_keyforms.side_threads(0, '') == 1
+
+
+def test_per_side_answers_in_order_however_many_at_once():
+    import threading
+    import time
+    sides = ['plus', 'minus', 'up', 'down']
+    for cap in ('', '1', '2'):
+        os.environ['KEYFORMS_SIDE_THREADS'] = cap
+        running, most = [0], [0]
+        lock = threading.Lock()
+
+        def work(side):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            time.sleep(0.05)
+            with lock:
+                running[0] -= 1
+            return side.upper()
+
+        try:
+            assert turn_keyforms.per_side(work, sides) == [s.upper() for s in sides]
+        finally:
+            del os.environ['KEYFORMS_SIDE_THREADS']
+        assert most[0] <= (int(cap) if cap else 4)
+
+
+def test_a_failing_turn_keeps_every_turns_log():
+    pictures = {'plus': 1, 'minus': 2, 'up': 3, 'down': 4}
+    real = turn_keyforms.cut_by_picture
+
+    def cut(dec, picture, log):
+        log(f'start {picture}')
+        if picture == 2:
+            raise RuntimeError('minus broke')
+        log(f'done {picture}')
+
+    turn_keyforms.cut_by_picture = cut
+    lines = []
+    try:
+        turn_keyforms.cut_turned_by_pictures(dict.fromkeys(pictures), pictures, lines.append)
+        raise AssertionError('the failure was swallowed')
+    except RuntimeError as error:
+        assert str(error) == 'minus broke'
+    finally:
+        turn_keyforms.cut_by_picture = real
+    assert lines == ['plus  start 1', 'plus  done 1', 'minus start 2',
+                     "minus cut by the picture failed: RuntimeError('minus broke')",
+                     'up    start 3', 'up    done 3', 'down  start 4', 'down  done 4'], lines
+
+
 if __name__ == '__main__':
     for name, test in list(globals().items()):
         if name.startswith('test_'):
