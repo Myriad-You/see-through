@@ -1,0 +1,831 @@
+{
+ "/body_keys": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "figure_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "right_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "left_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "right_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "left_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   },
+   {
+    "component": "Radio",
+    "default": "turn",
+    "has_default": true,
+    "name": "mode",
+    "type": "Literal['turn', 'weight']"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/check": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "psd",
+    "type": "filepath"
+   }
+  ],
+  "returns": [
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/check_turns": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "front_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "front_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "right_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "left_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "up_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "down_png",
+    "type": "filepath"
+   }
+  ],
+  "returns": [
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/decompose": {
+  "parameters": [
+   {
+    "component": "Image",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   },
+   {
+    "component": "Textbox",
+    "default": "1088x1664",
+    "has_default": true,
+    "name": "canvas",
+    "type": "str"
+   },
+   {
+    "component": "Slider",
+    "default": 42,
+    "has_default": true,
+    "name": "seed",
+    "type": "float"
+   },
+   {
+    "component": "Checkbox",
+    "default": true,
+    "has_default": true,
+    "name": "tblr_split",
+    "type": "bool"
+   },
+   {
+    "component": "Radio",
+    "default": 1,
+    "has_default": true,
+    "name": "output_scale",
+    "type": "Literal['1', '2']"
+   },
+   {
+    "component": "Radio",
+    "default": "trained",
+    "has_default": true,
+    "name": "size_condition",
+    "type": "Literal['trained', 'actual']"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Gallery",
+    "type": "list[dict(image: filepath, caption: str | None) | dict(video: filepath, caption: str | None)]"
+   },
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/decompose_hair": {
+  "parameters": [
+   {
+    "component": "Image",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   },
+   {
+    "component": "Textbox",
+    "default": "1088x1664",
+    "has_default": true,
+    "name": "canvas",
+    "type": "str"
+   },
+   {
+    "component": "Slider",
+    "default": 42,
+    "has_default": true,
+    "name": "seed",
+    "type": "float"
+   },
+   {
+    "component": "Checkbox",
+    "default": true,
+    "has_default": true,
+    "name": "tblr_split",
+    "type": "bool"
+   },
+   {
+    "component": "Radio",
+    "default": "head",
+    "has_default": true,
+    "name": "hair_pass",
+    "type": "Literal['canvas', 'head']"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Gallery",
+    "type": "list[dict(image: filepath, caption: str | None) | dict(video: filepath, caption: str | None)]"
+   },
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/decompose_lean": {
+  "parameters": [
+   {
+    "component": "Image",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   },
+   {
+    "component": "Textbox",
+    "default": "1088x1664",
+    "has_default": true,
+    "name": "canvas",
+    "type": "str"
+   },
+   {
+    "component": "Slider",
+    "default": 42,
+    "has_default": true,
+    "name": "seed",
+    "type": "float"
+   },
+   {
+    "component": "Checkbox",
+    "default": true,
+    "has_default": true,
+    "name": "tblr_split",
+    "type": "bool"
+   },
+   {
+    "component": "Textbox",
+    "default": "front hair,back hair,head,neck,neckwear",
+    "has_default": true,
+    "name": "body_tags",
+    "type": "str"
+   },
+   {
+    "component": "Slider",
+    "default": 30,
+    "has_default": true,
+    "name": "steps",
+    "type": "float"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Gallery",
+    "type": "list[dict(image: filepath, caption: str | None) | dict(video: filepath, caption: str | None)]"
+   },
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/figure_hair": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "figure_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "head_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "keyforms",
+    "type": "filepath"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/figure_head": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "full_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   }
+  ],
+  "returns": [
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   },
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/figure_keys": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "figure_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "head_keyforms",
+    "type": "filepath"
+   },
+   {
+    "component": "Textbox",
+    "default": null,
+    "has_default": false,
+    "name": "box",
+    "type": "str"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/figure_plan": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "whole_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   }
+  ],
+  "returns": [
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   },
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/figure_stitch": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "whole_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "upper_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "middle_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "lower_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "Textbox",
+    "default": null,
+    "has_default": false,
+    "name": "tiles",
+    "type": "str"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/hair_fit": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "front_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "turned_psd",
+    "type": "filepath"
+   }
+  ],
+  "returns": [
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/inference": {
+  "parameters": [
+   {
+    "component": "Image",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   },
+   {
+    "component": "Slider",
+    "default": 768,
+    "has_default": true,
+    "name": "resolution",
+    "type": "float"
+   },
+   {
+    "component": "Slider",
+    "default": 42,
+    "has_default": true,
+    "name": "seed",
+    "type": "float"
+   },
+   {
+    "component": "Checkbox",
+    "default": false,
+    "has_default": true,
+    "name": "tblr_split",
+    "type": "bool"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Gallery",
+    "type": "list[dict(image: filepath, caption: str | None) | dict(video: filepath, caption: str | None)]"
+   }
+  ]
+ },
+ "/judge_turn": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "front_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "turned_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "front_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "turned_png",
+    "type": "filepath"
+   },
+   {
+    "component": "Dropdown",
+    "default": "plus",
+    "has_default": true,
+    "name": "side",
+    "type": "Literal['plus', 'minus', 'up', 'down']"
+   }
+  ],
+  "returns": [
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/keyforms": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "front_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "right_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "left_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "up_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "down_psd",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": true,
+    "name": "front_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": true,
+    "name": "right_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": true,
+    "name": "left_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": true,
+    "name": "up_png",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "default": null,
+    "has_default": true,
+    "name": "down_png",
+    "type": "filepath"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/refine": {
+  "parameters": [
+   {
+    "component": "Image",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   },
+   {
+    "component": "Textbox",
+    "default": "",
+    "has_default": true,
+    "name": "canvas",
+    "type": "str"
+   },
+   {
+    "component": "Textbox",
+    "default": "back hair",
+    "has_default": true,
+    "name": "target",
+    "type": "str"
+   },
+   {
+    "component": "Textbox",
+    "default": "repaint,peel,hint",
+    "has_default": true,
+    "name": "modes",
+    "type": "str"
+   },
+   {
+    "component": "Textbox",
+    "default": "1,2",
+    "has_default": true,
+    "name": "seeds",
+    "type": "str"
+   },
+   {
+    "component": "Radio",
+    "default": "trained",
+    "has_default": true,
+    "name": "size_condition",
+    "type": "Literal['trained', 'actual']"
+   },
+   {
+    "component": "Image",
+    "default": null,
+    "has_default": true,
+    "name": "hint",
+    "type": "filepath"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Gallery",
+    "type": "list[dict(image: filepath, caption: str | None) | dict(video: filepath, caption: str | None)]"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ },
+ "/upscale": {
+  "parameters": [
+   {
+    "component": "File",
+    "default": null,
+    "has_default": false,
+    "name": "image",
+    "type": "filepath"
+   }
+  ],
+  "returns": [
+   {
+    "component": "File",
+    "type": "filepath"
+   },
+   {
+    "component": "Json",
+    "type": "str | float | bool | list | dict"
+   }
+  ]
+ }
+}

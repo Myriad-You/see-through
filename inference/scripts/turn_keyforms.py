@@ -2592,25 +2592,53 @@ CROWN_FILL_RADIUS = 8
 CROWN_UNDER = 0.1
 
 
+def keyed_layer_alpha(front, name, keys, side, maps):
+    """One layer's coverage drawn at its key for `side` (rest when None). maps: the lattices' maps by family, kept by the caller."""
+    a = front.layers[name][..., 3]
+    family = family_of(name)
+    key = keys.get(family, {}).get(side) if side else None
+    if key is not None:
+        if family not in maps:
+            maps[family] = lattice_maps(key, front.W, front.H)
+        a = cv2.remap(a, *maps[family], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        # The lattice clamps past its box; the layer itself is not there.
+        x0, y0, x1, y1 = (int(round(v)) for v in key['box'])
+        inside = np.zeros_like(a)
+        inside[max(0, y0):max(0, y1 + 1), max(0, x0):max(0, x1 + 1)] = 1
+        a = a * inside
+    return a
+
+
 def keyed_alpha(front, names, keys, side):
     """The coverage of the given layers drawn at their keys for `side` (rest when None)."""
     cover = np.zeros((front.H, front.W), np.float32)
     maps = {}
     for name in names:
-        a = front.layers[name][..., 3]
-        family = family_of(name)
-        key = keys.get(family, {}).get(side) if side else None
-        if key is not None:
-            if family not in maps:
-                maps[family] = lattice_maps(key, front.W, front.H)
-            a = cv2.remap(a, *maps[family], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            # The lattice clamps past its box; the layer itself is not there.
-            x0, y0, x1, y1 = (int(round(v)) for v in key['box'])
-            inside = np.zeros_like(a)
-            inside[max(0, y0):max(0, y1 + 1), max(0, x0):max(0, x1 + 1)] = 1
-            a = a * inside
-        cover = np.maximum(cover, a)
+        cover = np.maximum(cover, keyed_layer_alpha(front, name, keys, side, maps))
     return cover
+
+
+def bare_above(front, keys, side, at):
+    """
+    For each layer index in `at`, where the layers above it, drawn at their
+    keys for `side`, leave it bare (coverage under 0.5): keyed_alpha(front,
+    front.order[i + 1:], keys, side) < 0.5, with each layer drawn once for all
+    of them rather than once for each layer under it. The maximum is the same
+    in any order.
+    """
+    cover = np.zeros((front.H, front.W), np.float32)
+    maps = {}
+    out = {}
+    # A family's maps are kept until its last layer down (two ears, an eye's parts) and no longer.
+    last = {family_of(name): i for i, name in reversed(list(enumerate(front.order)))}
+    for i in range(len(front.order) - 1, -1, -1):
+        if i in at:
+            out[i] = cover < 0.5
+        if i > min(at, default=len(front.order)):
+            cover = np.maximum(cover, keyed_layer_alpha(front, front.order[i], keys, side, maps))
+        if last.get(family_of(front.order[i])) == i:
+            maps.pop(family_of(front.order[i]), None)
+    return out
 
 
 # A hat turns with the head, and so does the top of the fringe under it, but
@@ -2865,7 +2893,15 @@ def cut_crown(front, keys, log):
             hair[gap, 3] = 1.0
             log(f'filled {int(gap.sum())} px of {back[0]} under the crown')
     face_keys = keys.get('face', {})
-    for side in [None] + [s for s in SIDES if s in face_keys]:
+    poses = [None] + [s for s in SIDES if s in face_keys]
+    if not cut.any():
+        poses = []
+
+    def kept_at(side):
+        """Where the parts over the face, or the back hair under it, cover it at a pose's keys (they stay as they are below)."""
+        return (keyed_alpha(front, above, keys, side) > 0.9) | (keyed_alpha(front, back, keys, side) > 0.9)
+
+    for side, kept in zip(poses, per_side(kept_at, poses)):
         qy, qx = np.nonzero(cut)
         if not len(qy):
             break
@@ -2874,7 +2910,7 @@ def cut_crown(front, keys, log):
         else:
             tx, ty = turned_position(face_keys[side], qx.astype(np.float32), qy.astype(np.float32))
         ix = np.clip(np.round(tx).astype(int), 0, front.W - 1); iy = np.clip(np.round(ty).astype(int), 0, front.H - 1)
-        safe = (keyed_alpha(front, above, keys, side)[iy, ix] > 0.9) | (keyed_alpha(front, back, keys, side)[iy, ix] > 0.9)
+        safe = kept[iy, ix]
         cut[qy[~safe], qx[~safe]] = False
     face[..., 3] *= 1 - cut
     log(f'cut the crown above y {hairline} and the temples: {int(cut.sum())} px')
@@ -3062,16 +3098,24 @@ def comb_strands(layer, region):
     """Averages `layer`'s colour along its strands inside `region`, blending in over 3 px from its edge."""
     drawn = layer[..., 3] > 0.5
     dx, dy = strand_direction(layer[..., :3], drawn & ~region)
-    ys, xs = np.mgrid[0:layer.shape[0], 0:layer.shape[1]].astype(np.float32)
+    # Only region's pixels change (blend is 0 elsewhere): they alone are combed. Each is resampled
+    # from wherever its strand runs, the whole layer, as before.
+    rows, cols = np.flatnonzero(region.any(1)), np.flatnonzero(region.any(0))
+    if not len(rows):
+        return
+    ya, yb, xa, xb = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+    ys, xs = np.mgrid[ya:yb, xa:xb].astype(np.float32)
+    dx, dy = dx[ya:yb, xa:xb], dy[ya:yb, xa:xb]
     src = np.concatenate([layer[..., :3] * drawn[..., None], drawn[..., None].astype(np.float32)], 2)
-    total = np.zeros_like(src)
+    total = np.zeros((yb - ya, xb - xa, 4), src.dtype)
     for t in range(-COMB_REACH, COMB_REACH + 1):
         g = np.exp(-0.5 * (2 * t / COMB_REACH) ** 2)
         total += g * cv2.remap(src, xs + t * dx, ys + t * dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
     combed = total[..., :3] / np.maximum(total[..., 3:], 1e-4)
-    edge = cv2.distanceTransform(region.astype(np.uint8), cv2.DIST_L2, 3)
-    blend = (np.clip(edge / 3, 0, 1) * region * (total[..., 3] > 1e-3))[..., None]
-    layer[..., :3] = layer[..., :3] * (1 - blend) + combed * blend
+    edge = cv2.distanceTransform(region.astype(np.uint8), cv2.DIST_L2, 3)[ya:yb, xa:xb]
+    blend = (np.clip(edge / 3, 0, 1) * region[ya:yb, xa:xb] * (total[..., 3] > 1e-3))[..., None]
+    part = layer[ya:yb, xa:xb, :3]
+    layer[ya:yb, xa:xb, :3] = part * (1 - blend) + combed * blend
 
 
 # The fringe's hidden top keeps the decomposition's strands, and right above
@@ -3133,6 +3177,13 @@ def bake(front, turned, keys, log, pictures=None, comb=False):
         front.unbaked = {name: front.layers[name][..., :3].copy() for name in front.order
                          if BAKED.get(name) or lock_family(name)}
     unbaked = front.unbaked
+    # Whether what lies over a layer, at its keys for a turn, leaves it bare: asked for the back hair,
+    # and for every baked layer when combing. Coverage alone, which baking leaves as it is.
+    asks = {li for li, name in enumerate(front.order)
+            if (BAKED.get(name) or lock_family(name)) in keys
+            and ((BAKED.get(name) or lock_family(name)) == 'back-hair' or comb)}
+    # Every turn's at once (the layers' coverage is all they read).
+    bares = dict(zip(turned, per_side(lambda side: bare_above(front, keys, side, asks), turned))) if asks else {}
     for li, name in enumerate(front.order):
         family = BAKED.get(name) or lock_family(name)
         if not family or family not in keys:
@@ -3167,7 +3218,7 @@ def bake(front, turned, keys, log, pictures=None, comb=False):
             bare = None
             if family == 'back-hair' or comb:
                 # Whether what lies over the part, at its keys for this turn, leaves it bare there.
-                bare = keyed_alpha(front, front.order[li + 1:], keys, side)[iy, ix] < 0.5
+                bare = bares[side][li][iy, ix]
             if family == 'back-hair':
                 # Where nothing keyed covers it at this turn, the back hair is what shows of
                 # the scalp there: whatever hair the turn has on top.
@@ -3310,6 +3361,61 @@ def hidden_ears(front, turned, fits, log):
             sa = carried[..., 3:4]
             out = np.concatenate([out[..., :3] * (1 - sa) + carried[..., :3] * sa, sa + out[..., 3:4] * (1 - sa)], 2)
     return out
+
+
+def side_threads(sides, setting=None):
+    """
+    How many turns per_side works on at once: all of them, or at most
+    KEYFORMS_SIDE_THREADS (a whole number of at least 1) where a machine's
+    memory is short (each turn at once holds its own pictures and covers).
+    Anything else in it is not a number of threads, and is ignored.
+    """
+    setting = os.environ.get('KEYFORMS_SIDE_THREADS', '') if setting is None else setting
+    try:
+        cap = int(setting)
+    except ValueError:
+        cap = 0
+    return max(1, min(sides, cap) if cap >= 1 else sides)
+
+
+def per_side(fn, sides):
+    """
+    fn(side) for each side, on threads of their own (side_threads at once),
+    the answers in the sides' order. For work on one turn that reads what the
+    others' does not change (most of it resampling and filtering, outside the
+    interpreter's lock); whatever it would change in shared state, or log, the
+    caller does with the answers, in order, as before. How many run at once
+    changes nothing in the answers.
+    """
+    sides = list(sides)
+    with ThreadPoolExecutor(max_workers=side_threads(len(sides))) as pool:
+        return list(pool.map(fn, sides))
+
+
+def cut_turned_by_pictures(turned, pictures, log):
+    """
+    Each turned decomposition cut by its own picture (side -> RGB), the turns
+    beside one another (per_side): each changes only its own decomposition.
+    What every turn said is logged in the turns' order, also when one fails,
+    before the first failure is raised.
+    """
+    def cut(side):
+        said = []
+        try:
+            cut_by_picture(turned[side], pictures[side], said.append)
+        except Exception as error:
+            return said, error
+        return said, None
+
+    failed = None
+    for side, (said, error) in zip(pictures, per_side(cut, pictures)):
+        for line in said:
+            log(f'{side:5s} {line}')
+        if error is not None:
+            log(f'{side:5s} cut by the picture failed: {error!r}')
+            failed = failed or error
+    if failed is not None:
+        raise failed
 
 
 # How many parts of one direction are fitted at once. The four directions have a process each, and the
@@ -3820,7 +3926,9 @@ def _turn_keyforms(front_path, turned_paths, log, pictures):
         clips = [(mask, host) for (mask, earring), host in zip(pieces, hosts)
                  if host == 'front-hair' or (host == 'back-hair' and earring is False)]
     if pieces:
-        for side, t in turned.items():
+        def matched(side):
+            """Where each piece went on one turn. Reads only that turn's keys of the pieces' hosts."""
+            t = turned[side]
             turned_rgb = drawn[side][0] if side in drawn else t.composite()
             found = []
             for (mask, earring), host in zip(pieces, hosts):
@@ -3838,6 +3946,9 @@ def _turn_keyforms(front_path, turned_paths, log, pictures):
                 else:
                     center = (cx, cy)
                 found.append(match_piece(mask, front_rgb, turned_rgb, side, host == 'ears', center))
+            return found
+
+        for side, found in zip(turned, per_side(matched, turned)):
             lattice = accessory_lattice(found)
             for family in ACCESSORIES:
                 if family not in own:
@@ -3888,8 +3999,7 @@ def _turn_keyforms(front_path, turned_paths, log, pictures):
     turned_pictures = {side: drawn[side][0] for side in turned if side in drawn} if drawn else None
     if turned_pictures:
         # The turned decompositions paint over alike; their pictures say what is on top there.
-        for side, picture in turned_pictures.items():
-            cut_by_picture(turned[side], picture, lambda line, side=side: log(f'{side:5s} {line}'))
+        cut_turned_by_pictures(turned, turned_pictures, log)
     cut_crown(front, complete, log)
     seconds['cuts'] = round(time.time() - started, 1)
     if not drawn:

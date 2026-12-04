@@ -290,16 +290,30 @@ def find_tips(mask, crown):
 
 
 def bilinear(img, x, y, outside=0.0):
-    H, W = img.shape
+    return bilinear_many((img,), x, y, outside)[0]
+
+
+def bilinear_many(imgs, x, y, outside=0.0):
+    """bilinear for several planes of one shape at the same points, the points' weights worked out once."""
+    H, W = imgs[0].shape
     ok = (x >= 0) & (y >= 0) & (x <= W - 1) & (y <= H - 1)
     xc = np.clip(x, 0, W - 1.001)
     yc = np.clip(y, 0, H - 1.001)
     x0 = xc.astype(np.int32)
     y0 = yc.astype(np.int32)
     fx, fy = xc - x0, yc - y0
-    v = (img[y0, x0] * (1 - fx) * (1 - fy) + img[y0, x0 + 1] * fx * (1 - fy) +
-         img[y0 + 1, x0] * (1 - fx) * fy + img[y0 + 1, x0 + 1] * fx * fy)
-    return np.where(ok, v, outside)
+    gx, gy = 1 - fx, 1 - fy
+    # Flat indices of the four corners: img.ravel()[i] is img[y0, x0] and so on.
+    i00 = y0 * W + x0
+    i10, i01 = i00 + 1, i00 + W
+    i11 = i01 + 1
+    out = []
+    for img in imgs:
+        flat = img.ravel()
+        v = (flat[i00] * gx * gy + flat[i10] * fx * gy +
+             flat[i01] * gx * fy + flat[i11] * fx * fy)
+        out.append(np.where(ok, v, outside))
+    return out
 
 
 def follow_strands(mask, tips, vx, vy, step=1.5, iters=600):
@@ -314,8 +328,9 @@ def follow_strands(mask, tips, vx, vy, step=1.5, iters=600):
             break
         idx = np.nonzero(live)[0]
         lx, ly = px[idx], py[idx]
-        nx = lx + step * bilinear(vx, lx, ly)
-        ny = ly + step * bilinear(vy, lx, ly)
+        bx, by = bilinear_many((vx, vy), lx, ly)
+        nx = lx + step * bx
+        ny = ly + step * by
         inside = bilinear(m, nx, ny) > 0.5
         px[idx[inside]] = nx[inside]
         py[idx[inside]] = ny[inside]

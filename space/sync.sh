@@ -26,5 +26,6 @@ cp "$repo/inference/scripts/body_turn.py" "$space/body_turn.py"
 cp "$repo/space/tag_embeds.py" "$space/tag_embeds.py"
 cp "$repo/space/app.py" "$space/app.py"
 cp "$repo/space/metered.py" "$space/metered.py"
+cp "$repo/space/endpoints_cpu.py" "$space/endpoints_cpu.py"
 cp "$repo/space/requirements.txt" "$space/requirements.txt"
 git -C "$space" status --short
