@@ -94,7 +94,7 @@ def keyforms(front_psd, right_psd, left_psd, up_psd, down_psd,
         front, result = turn_keyforms.turn_keyforms(
             path(front_psd),
             dict(plus=path(right_psd), minus=path(left_psd), up=path(up_psd), down=path(down_psd)),
-            log=_log,
+            log=log,
             pictures=pictures,
         )
     except ValueError as error:
@@ -313,7 +313,7 @@ def figure_stitch(image, whole_psd, upper_psd, middle_psd, lower_psd, tiles):
     t0 = time.time()
     figure_tiles.stitch_files(
         (picture.height, picture.width), path(whole_psd),
-        dict(upper=path(upper_psd), middle=path(middle_psd), lower=path(lower_psd)), plan, out, log=_log,
+        dict(upper=path(upper_psd), middle=path(middle_psd), lower=path(lower_psd)), plan, out, log=log,
         picture=__import__("numpy").asarray(picture.convert("RGB")))
     log(f"Stitch done ({time.time() - t0:.1f}s)")
     return out
