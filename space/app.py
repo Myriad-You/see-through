@@ -83,8 +83,7 @@ def _move_to_gpu():
     _layerdiff_pipe.vae.to(dtype=torch.bfloat16, device="cuda")
     _layerdiff_pipe.trans_vae.to(dtype=torch.bfloat16, device="cuda")
     _layerdiff_pipe.unet.to(dtype=torch.bfloat16, device="cuda")
-    _layerdiff_pipe.text_encoder.to(dtype=torch.bfloat16, device="cuda")
-    _layerdiff_pipe.text_encoder_2.to(dtype=torch.bfloat16, device="cuda")
+    # Not the text encoders: they only ever encode the 24 tags (_tag_embeds).
     _log(f"LayerDiff on GPU ({time.time() - t0:.1f}s)")
 
     t0 = time.time()
@@ -110,6 +109,50 @@ def _move_to_gpu():
 if os.environ.get("SPACES_ZERO_GPU") or torch.cuda.is_available():
     _log("Moving the pipelines to the GPU at startup...")
     _move_to_gpu()
+
+
+# The text encoders only ever encode the 24 tags of LayerDiff 3D's two passes
+# (KDiffusionStableDiffusionXLPipeline.cache_tag_embeds), and then are dropped.
+# On ZeroGPU a call's process does not keep what it caches, so every call put
+# both encoders (~0.8 B parameters) on the GPU to encode the same 24 tags. The
+# first call that encodes them, on the GPU in bf16 as before, leaves them in
+# this file, and later calls (later processes) read those very tensors.
+def _tag_embeds_path():
+    import hashlib
+    import transformers
+
+    checkpoints = [str(getattr(encoder.config, "_name_or_path", "")) for encoder in
+                   (_layerdiff_pipe.text_encoder, _layerdiff_pipe.text_encoder_2)]
+    key = json.dumps([REPO_LAYERDIFF, *checkpoints, str(torch.__version__), str(transformers.__version__)])
+    return os.path.join(tempfile.gettempdir(), f"seethrough_tag_embeds_{hashlib.sha1(key.encode()).hexdigest()[:16]}.pt")
+
+
+_TAG_EMBEDS = _tag_embeds_path()
+
+
+def _tag_embeds():
+    """The LayerDiff pipeline's tag embeddings in place: kept, read back, or encoded on the GPU and written."""
+    pipe = _layerdiff_pipe
+    if pipe._cached_prompt_embeds:
+        return
+    if os.path.exists(_TAG_EMBEDS):
+        pipe._cached_prompt_embeds = torch.load(_TAG_EMBEDS)
+        return
+    t0 = time.time()
+    pipe.text_encoder.to(dtype=torch.bfloat16, device="cuda")
+    pipe.text_encoder_2.to(dtype=torch.bfloat16, device="cuda")
+    # Encodes the 24 tags in their two batches and drops the encoders, as apply_layerdiff did.
+    pipe.cache_tag_embeds()
+    partial = f"{_TAG_EMBEDS}.{os.getpid()}"
+    torch.save(pipe._cached_prompt_embeds, partial)
+    os.replace(partial, _TAG_EMBEDS)
+    _log(f"Tag embeddings encoded and kept ({time.time() - t0:.1f}s)")
+
+
+def _ready():
+    """What a GPU call needs before it runs a pipeline."""
+    _move_to_gpu()
+    _tag_embeds()
 
 
 _SKIP_TAGS = {"src_img", "src_head", "reconstruction"}
@@ -149,7 +192,7 @@ def _decompose(image, resolution, seed, tblr_split, output_scale=1, size_conditi
         raise gr.Error("Please upload an image.")
     _log(f"Resolution: {resolution}, Seed: {seed}, Image: {image.size}, Output scale: {output_scale}, Size condition: {size_condition}")
 
-    _move_to_gpu()
+    _ready()
     seed_everything(seed)
 
     global _scratch
@@ -286,7 +329,7 @@ def refine(image: Image.Image, canvas: str = "", target: str = "back hair", mode
         raise gr.Error("Please upload an image.")
     if target not in refine_hidden.OCCLUDERS:
         raise gr.Error(f"Target must be one of {sorted(refine_hidden.OCCLUDERS)}.")
-    _move_to_gpu()
+    _ready()
     resolution = _parse_canvas(canvas) if str(canvas).strip() else 1280
     tmpdir = tempfile.mkdtemp(prefix="seethrough_refine_")
     try:
