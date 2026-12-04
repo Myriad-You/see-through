@@ -3363,18 +3363,26 @@ def hidden_ears(front, turned, fits, log):
     return out
 
 
-def side_threads(sides, setting=None):
+# The KEYFORMS_SIDE_THREADS values already said to be ignored (said once each, not at every per_side).
+_IGNORED_SIDE_THREADS = set()
+
+
+def side_threads(sides, setting=None, log=lambda line: print(line, flush=True)):
     """
     How many turns per_side works on at once: all of them, or at most
     KEYFORMS_SIDE_THREADS (a whole number of at least 1) where a machine's
     memory is short (each turn at once holds its own pictures and covers).
-    Anything else in it is not a number of threads, and is ignored.
+    Anything else in it is not a number of threads, and is ignored, which is
+    logged once.
     """
     setting = os.environ.get('KEYFORMS_SIDE_THREADS', '') if setting is None else setting
     try:
         cap = int(setting)
     except ValueError:
         cap = 0
+    if setting.strip() and cap < 1 and setting not in _IGNORED_SIDE_THREADS:
+        _IGNORED_SIDE_THREADS.add(setting)
+        log(f'KEYFORMS_SIDE_THREADS={setting!r} is not a whole number of at least 1: ignored, all {sides} turns at once')
     return max(1, min(sides, cap) if cap >= 1 else sides)
 
 

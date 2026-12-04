@@ -431,6 +431,17 @@ def test_side_threads_all_turns_unless_capped():
     assert turn_keyforms.side_threads(0, '') == 1
 
 
+def test_an_ignored_side_threads_setting_is_said_once():
+    said = []
+    turn_keyforms._IGNORED_SIDE_THREADS.discard('two')
+    assert turn_keyforms.side_threads(4, 'two', said.append) == 4
+    assert turn_keyforms.side_threads(4, 'two', said.append) == 4
+    assert len(said) == 1 and "KEYFORMS_SIDE_THREADS='two'" in said[0], said
+    for fine in ('', '2', '9'):
+        turn_keyforms.side_threads(4, fine, said.append)
+    assert len(said) == 1, said
+
+
 def test_per_side_answers_in_order_however_many_at_once():
     import threading
     import time
