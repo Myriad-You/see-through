@@ -422,6 +422,40 @@ def test_a_part_measured_at_one_edge_stays_behind_where_it_was_not():
     assert np.abs(back[:, 0, 0] + 6).max() < 0.1
     assert np.abs(back[:, -1, 0] + 6).min() > 1
 
+def test_side_threads_all_turns_unless_capped():
+    assert turn_keyforms.side_threads(4, '') == 4
+    assert turn_keyforms.side_threads(4, '2') == 2
+    assert turn_keyforms.side_threads(4, '9') == 4
+    for nonsense in ('0', '-1', 'two', '1.5'):
+        assert turn_keyforms.side_threads(4, nonsense) == 4
+    assert turn_keyforms.side_threads(0, '') == 1
+
+
+def test_per_side_answers_in_order_however_many_at_once():
+    import threading
+    import time
+    sides = ['plus', 'minus', 'up', 'down']
+    for cap in ('', '1', '2'):
+        os.environ['KEYFORMS_SIDE_THREADS'] = cap
+        running, most = [0], [0]
+        lock = threading.Lock()
+
+        def work(side):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            time.sleep(0.05)
+            with lock:
+                running[0] -= 1
+            return side.upper()
+
+        try:
+            assert turn_keyforms.per_side(work, sides) == [s.upper() for s in sides]
+        finally:
+            del os.environ['KEYFORMS_SIDE_THREADS']
+        assert most[0] <= (int(cap) if cap else 4)
+
+
 if __name__ == '__main__':
     for name, test in list(globals().items()):
         if name.startswith('test_'):

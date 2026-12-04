@@ -3363,16 +3363,32 @@ def hidden_ears(front, turned, fits, log):
     return out
 
 
+def side_threads(sides, setting=None):
+    """
+    How many turns per_side works on at once: all of them, or at most
+    KEYFORMS_SIDE_THREADS (a whole number of at least 1) where a machine's
+    memory is short (each turn at once holds its own pictures and covers).
+    Anything else in it is not a number of threads, and is ignored.
+    """
+    setting = os.environ.get('KEYFORMS_SIDE_THREADS', '') if setting is None else setting
+    try:
+        cap = int(setting)
+    except ValueError:
+        cap = 0
+    return max(1, min(sides, cap) if cap >= 1 else sides)
+
+
 def per_side(fn, sides):
     """
-    fn(side) for each side, each on a thread of its own, the answers in the
-    sides' order. For work on one turn that reads what the others' does not
-    change (most of it resampling and filtering, outside the interpreter's
-    lock); whatever it would change in shared state, or log, the caller does
-    with the answers, in order, as before.
+    fn(side) for each side, on threads of their own (side_threads at once),
+    the answers in the sides' order. For work on one turn that reads what the
+    others' does not change (most of it resampling and filtering, outside the
+    interpreter's lock); whatever it would change in shared state, or log, the
+    caller does with the answers, in order, as before. How many run at once
+    changes nothing in the answers.
     """
     sides = list(sides)
-    with ThreadPoolExecutor(max_workers=max(1, len(sides))) as pool:
+    with ThreadPoolExecutor(max_workers=side_threads(len(sides))) as pool:
         return list(pool.map(fn, sides))
 
 
