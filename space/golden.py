@@ -10,21 +10,34 @@ The endpoints are called as the Space calls them: app.py imported from the
 layout with the GPU side stubbed out (no torch, no weights), each case in a
 process of its own. <data dir> holds what a character's fit was given:
 decomposition-0..4.psd (front, then turned toward image right, left, raised,
-lowered), master.png and turned-0..3.png (the same order), and for a figure
-figure.psd, figure.png, keyforms.json, baked.psd; for a body turn
-decomposition-0.psd and body-v2-{right,left}.{psd,png} (weight-v1-* too).
-The cases are those its files allow. Such data is a user's: keep it and the
-outputs out of the repository.
+lowered), master.png and turned-0..3.png (the same order); for a standing
+figure also figure.psd, figure.png and archive.json, whose figure.cropBox is
+the head's box on the figure; for a body turn decomposition-0.psd and
+body-v2-{right,left}.{psd,png} (weight-v1-* too). The cases are those its
+files allow. Such data is a user's: keep it and the outputs out of the
+repository.
+
+The figure's cases follow on from the bust's: figure_keys places the keys
+this run's keyforms fitted on the head (decomposition-0..4) onto the figure
+at cropBox, and figure_hair takes the hair of this run's baked head onto the
+figure with them. figure_stitch is fed a made-up plan, as no archive keeps a
+figure's tile decompositions: the upper tile is the head's decomposition at
+cropBox (as a figure's upper tile is), the middle and lower tiles the whole
+figure's decomposition standing in. It checks that the stitching answers the
+same, not that it stitches well.
 
 Each case writes its outputs under <out dir>/<case>/ and one line to
-<out dir>/manifest.jsonl: sha256 of every output, wall seconds, peak RSS of
-the whole process tree (the fits fork process pools). keyforms.json's
-"host" (the machine's CPUs and the fit's seconds) is kept apart in
-host.json and left out of the comparison. Needs psutil besides the Space's
-requirements.
+<out dir>/manifest.jsonl (written anew by each run): sha256 of every output,
+wall seconds, peak RSS of the whole process tree (the fits fork process
+pools; with psutil, else the largest single process's). An output file is
+kept as the endpoint wrote it, but for keyforms.json's "host" (the machine's
+CPUs and the fit's seconds), which is taken out (kept in host.json) and the
+rest written back as the endpoint writes it, key order and all. What an
+endpoint leaves in the temp directory goes with its case.
 """
 import hashlib
 import json
+import resource
 import os
 import shutil
 import subprocess
@@ -67,25 +80,35 @@ def sha(path):
 
 
 def keep(value, folder, name):
-    """An endpoint's output kept under folder: files copied, the rest as JSON."""
+    """An endpoint's output kept under folder: files copied as they are, the rest as JSON in its own key order."""
     if isinstance(value, str) and os.path.isfile(value):
         dst = os.path.join(folder, name + os.path.splitext(value)[1])
         shutil.copyfile(value, dst)
         if dst.endswith('.json'):
-            # The host's report (CPU counts, seconds) is the machine's, not the fit's.
+            # The host's report (CPU counts, seconds) is the machine's, not the fit's: taken out, and the
+            # rest written back as keyforms writes it (json.dump, its key order), so the order is compared too.
             with open(dst) as f:
                 data = json.load(f)
             if isinstance(data, dict) and 'host' in data:
                 with open(os.path.join(folder, 'host.json'), 'w') as f:
-                    json.dump(data['host'], f)
-                data['host'] = 'stripped'
+                    json.dump(data.pop('host'), f)
                 with open(dst, 'w') as f:
-                    json.dump(data, f, sort_keys=True)
+                    json.dump(data, f)
         return dst
     dst = os.path.join(folder, name + '.json')
     with open(dst, 'w') as f:
-        json.dump(value, f, sort_keys=True)
+        json.dump(value, f)
     return dst
+
+
+def crop_box(data):
+    """The head's box on the figure (archive.json's figure.cropBox), or None."""
+    try:
+        with open(os.path.join(data, 'archive.json')) as f:
+            box = json.load(f)['figure']['cropBox']
+        return [int(v) for v in box] if len(box) == 4 else None
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
 
 
 def cases(data):
@@ -111,9 +134,12 @@ def cases(data):
     if os.path.exists(d('figure.psd')) and os.path.exists(d('figure.png')):
         out['figure_head'] = ('figure_head', [d('figure.psd'), d('figure.png')])
         out['figure_plan'] = ('figure_plan', [d('figure.psd'), d('figure.png')])
-        if os.path.exists(d('keyforms.json')):
-            out['figure_keys'] = ('figure_keys', None)
-            out['figure_hair'] = ('figure_hair', None)
+        if crop_box(data) is not None:
+            if 'keyforms' in out:
+                out['figure_keys'] = ('figure_keys', None)
+                out['figure_hair'] = ('figure_hair', None)
+            if turned:
+                out['figure_stitch'] = ('figure_stitch', None)
     body = [d(f'body-v2-{s}.{e}') for s in ('right', 'left') for e in ('psd', 'png')]
     if os.path.exists(d('decomposition-0.psd')) and all(os.path.exists(p) for p in body):
         out['body_keys'] = ('body_keys', None)
@@ -130,12 +156,20 @@ def run_case(repo, data, out, case):
     folder = os.path.join(out, case)
     os.makedirs(folder, exist_ok=True)
     d = lambda n: os.path.join(data, n)
-    if endpoint == 'figure_keys' or endpoint == 'figure_hair':
-        head = json.load(open(os.path.join(out, 'figure_head', 'out0.json')))
-        box = ','.join(str(int(v)) for v in head['box'])
-        keys = os.path.join(out, 'figure_keys', 'out0.json')
-        args = ([d('figure.png'), d('figure.psd'), d('keyforms.json'), box] if endpoint == 'figure_keys'
-                else [d('figure.psd'), d('baked.psd'), keys])
+    if endpoint == 'figure_keys':
+        # This run's keys of the head, placed on the figure at the head's box.
+        box = ','.join(str(v) for v in crop_box(data))
+        args = [d('figure.png'), d('figure.psd'), os.path.join(out, 'keyforms', 'out0.json'), box]
+    if endpoint == 'figure_hair':
+        # This run's baked head and its keys as figure_keys placed them.
+        args = [d('figure.psd'), os.path.join(out, 'keyforms', 'out1.psd'), os.path.join(out, 'figure_keys', 'out0.json')]
+    if endpoint == 'figure_stitch':
+        from PIL import Image
+        width, height = Image.open(d('figure.png')).size
+        upper = crop_box(data)
+        mid = (upper[3] + height) // 2
+        plan = {'tiles': {'upper': upper, 'middle': [0, upper[3] - 100, width, mid + 100], 'lower': [0, mid - 100, width, height]}}
+        args = [d('figure.png'), d('figure.psd'), d('decomposition-0.psd'), d('figure.psd'), d('figure.psd'), json.dumps(plan)]
     if endpoint == 'body_keys':
         from PIL import Image
         from psd_tools import PSDImage
@@ -149,6 +183,10 @@ def run_case(repo, data, out, case):
     value = getattr(app, endpoint)(*args)
     values = value if isinstance(value, tuple) else (value,)
     return {f'out{i}': sha(keep(v, folder, f'out{i}')) if v is not None else None for i, v in enumerate(values)}
+
+
+# A case that needs what an earlier one wrote in the same run.
+NEEDS = {'figure_keys': ('keyforms',), 'figure_hair': ('keyforms', 'figure_keys')}
 
 
 def tree_rss(proc):
@@ -177,7 +215,7 @@ def layout(checkout, dest):
 
 
 def compare(a, b):
-    """Every case both runs have, SAME or DIFF; True when all are the same."""
+    """Each case SAME or DIFF, a case only one run has DIFF; True when all are the same."""
     def load(folder):
         out = {}
         with open(os.path.join(folder, 'manifest.jsonl')) as f:
@@ -187,6 +225,9 @@ def compare(a, b):
         return out
     ra, rb = load(a), load(b)
     same = True
+    for case in [c for c in ra if c not in rb] + [c for c in rb if c not in ra]:
+        same = False
+        print(f'DIFF {case}  only in {a if case in ra else b}')
     for case in [c for c in ra if c in rb]:
         x, y = ra[case], rb[case]
         ok = x['rc'] == y['rc'] == 0 and x['hashes'] == y['hashes']
@@ -207,29 +248,52 @@ def main():
         with open(os.path.join(out, case, 'hashes.json'), 'w') as f:
             json.dump(result, f, sort_keys=True)
         return
-    import psutil
     assert sys.argv[1] == 'run', __doc__
+    try:
+        import psutil
+    except ImportError:
+        psutil = None
+        print('psutil is not installed: peak memory is the largest single process\'s, not the whole tree\'s', flush=True)
     repo, data, out = sys.argv[2:5]
     os.makedirs(out, exist_ok=True)
     wanted = sys.argv[5:]
     table = cases(data)
-    order = [c for c in table if not wanted or c in wanted or table[c][0] in wanted]
+    chosen = {c for c in table if not wanted or c in wanted or table[c][0] in wanted}
+    for case in list(chosen):
+        chosen.update(need for need in NEEDS.get(case, ()) if need in table)
+    order = [c for c in table if c in chosen]
+    manifest = os.path.join(out, 'manifest.jsonl')
+    # Each run's own: a run again starts the list again.
+    open(manifest, 'w').close()
     for case in order:
+        folder = os.path.join(out, case)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        # What the endpoint leaves in the temp directory (its outputs, kept above) goes with the case.
+        scratch = os.path.join(out, f'.tmp-{case}')
+        shutil.rmtree(scratch, ignore_errors=True)
+        os.makedirs(scratch)
         t0 = time.time()
-        proc = subprocess.Popen([sys.executable, __file__, '--case', repo, data, out, case],
-                                stdout=open(os.path.join(out, f'{case}.log'), 'w'), stderr=subprocess.STDOUT)
-        ps = psutil.Process(proc.pid)
-        peak = 0
-        while proc.poll() is None:
-            peak = max(peak, tree_rss(ps))
-            time.sleep(0.2)
+        with open(os.path.join(out, f'{case}.log'), 'w') as log:
+            proc = subprocess.Popen([sys.executable, __file__, '--case', repo, data, out, case],
+                                    stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, TMPDIR=scratch))
+            peak = 0
+            ps = psutil.Process(proc.pid) if psutil else None
+            while proc.poll() is None:
+                if ps is not None:
+                    peak = max(peak, tree_rss(ps))
+                time.sleep(0.2)
+        if ps is None:
+            # ru_maxrss: the largest single child's, in bytes on macOS and KiB on Linux.
+            peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
+        shutil.rmtree(scratch, ignore_errors=True)
         seconds = round(time.time() - t0, 1)
         hashes = None
         if proc.returncode == 0:
-            hashes = json.load(open(os.path.join(out, case, 'hashes.json')))
+            hashes = json.load(open(os.path.join(folder, 'hashes.json')))
         line = dict(case=case, rc=proc.returncode, seconds=seconds, peak_mb=round(peak / 2 ** 20), hashes=hashes)
         print(json.dumps(line), flush=True)
-        with open(os.path.join(out, 'manifest.jsonl'), 'a') as f:
+        with open(manifest, 'a') as f:
             f.write(json.dumps(line) + '\n')
 
 
