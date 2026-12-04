@@ -17,3 +17,8 @@ pycocotools==2.0.11
 scikit-learn==1.7.2
 matplotlib==3.10.3
 spaces
+# opentelemetry-api 1.46.0 (2026-12-04) changed get_logger()'s signature, and
+# the FastAPI that Gradio 6.33.0 brings (0.162.5, fastapi/telemetry/_asgi.py)
+# then raises TypeError on every request: every endpoint fails. Held at the
+# last release that works with it until FastAPI follows.
+opentelemetry-api==1.45.3
