@@ -886,5 +886,14 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
         metered.click(bt_btn, fn=body_keys, inputs=[bt_figure, bt_right_psd, bt_left_psd, bt_right_png, bt_left_png, bt_image, bt_mode],
                      outputs=[bt_out], receipt=receipt, api_name="body_keys")
 
+# On ZeroGPU Gradio keeps a queue of one unless told otherwise: with one call
+# waiting (a second keyforms, say), every other call that arrives, to any
+# endpoint, is answered 503 "queue is full". A caller that sends a figure's
+# five decompositions at once lost some of them that way. The lines above
+# already say how many of each kind run at once; this is only how many may
+# wait for their turn.
+QUEUE_ROOM = int(os.environ.get("QUEUE_ROOM", "64"))
+demo.queue(max_size=QUEUE_ROOM)
+
 if __name__ == "__main__":
     demo.launch()
