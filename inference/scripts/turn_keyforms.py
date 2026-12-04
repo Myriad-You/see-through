@@ -3392,6 +3392,32 @@ def per_side(fn, sides):
         return list(pool.map(fn, sides))
 
 
+def cut_turned_by_pictures(turned, pictures, log):
+    """
+    Each turned decomposition cut by its own picture (side -> RGB), the turns
+    beside one another (per_side): each changes only its own decomposition.
+    What every turn said is logged in the turns' order, also when one fails,
+    before the first failure is raised.
+    """
+    def cut(side):
+        said = []
+        try:
+            cut_by_picture(turned[side], pictures[side], said.append)
+        except Exception as error:
+            return said, error
+        return said, None
+
+    failed = None
+    for side, (said, error) in zip(pictures, per_side(cut, pictures)):
+        for line in said:
+            log(f'{side:5s} {line}')
+        if error is not None:
+            log(f'{side:5s} cut by the picture failed: {error!r}')
+            failed = failed or error
+    if failed is not None:
+        raise failed
+
+
 # How many parts of one direction are fitted at once. The four directions have a process each, and the
 # Space's container sixteen CPUs: four threads a direction fill them. What a part's fit works with
 # (resampling, sums over planes) runs outside the interpreter's lock.
@@ -3973,15 +3999,7 @@ def _turn_keyforms(front_path, turned_paths, log, pictures):
     turned_pictures = {side: drawn[side][0] for side in turned if side in drawn} if drawn else None
     if turned_pictures:
         # The turned decompositions paint over alike; their pictures say what is on top there.
-        def cut_turned(side):
-            """One turned decomposition cut by its picture (it alone changes): what it said."""
-            said = []
-            cut_by_picture(turned[side], turned_pictures[side], said.append)
-            return said
-
-        for side, said in zip(turned_pictures, per_side(cut_turned, turned_pictures)):
-            for line in said:
-                log(f'{side:5s} {line}')
+        cut_turned_by_pictures(turned, turned_pictures, log)
     cut_crown(front, complete, log)
     seconds['cuts'] = round(time.time() - started, 1)
     if not drawn:

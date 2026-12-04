@@ -456,6 +456,30 @@ def test_per_side_answers_in_order_however_many_at_once():
         assert most[0] <= (int(cap) if cap else 4)
 
 
+def test_a_failing_turn_keeps_every_turns_log():
+    pictures = {'plus': 1, 'minus': 2, 'up': 3, 'down': 4}
+    real = turn_keyforms.cut_by_picture
+
+    def cut(dec, picture, log):
+        log(f'start {picture}')
+        if picture == 2:
+            raise RuntimeError('minus broke')
+        log(f'done {picture}')
+
+    turn_keyforms.cut_by_picture = cut
+    lines = []
+    try:
+        turn_keyforms.cut_turned_by_pictures(dict.fromkeys(pictures), pictures, lines.append)
+        raise AssertionError('the failure was swallowed')
+    except RuntimeError as error:
+        assert str(error) == 'minus broke'
+    finally:
+        turn_keyforms.cut_by_picture = real
+    assert lines == ['plus  start 1', 'plus  done 1', 'minus start 2',
+                     "minus cut by the picture failed: RuntimeError('minus broke')",
+                     'up    start 3', 'up    done 3', 'down  start 4', 'down  done 4'], lines
+
+
 if __name__ == '__main__':
     for name, test in list(globals().items()):
         if name.startswith('test_'):
