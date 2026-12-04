@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(_root, "common"))
 from PIL import Image
 
 import metered
+import tag_embeds
 
 # The passes hand each other their parts as PNG files (about fifty written and read back for one
 # decomposition) and nothing keeps them. Written with little compression they are the same pixels,
@@ -99,54 +100,47 @@ def _move_to_gpu():
 
 
 # ZeroGPU wants a model put on 'cuda' here, at the top of the module: it keeps
-# it packed and lends it with the GPU to every call. Moved inside the call (as
-# before), every decomposition first converted ~5 B parameters to bf16 on the
-# CPU and copied them over, in its own GPU time: what a call's process does to
-# the module's globals (_models_on_gpu) does not outlive the call there. The
-# weights end up the same either way: the same fp32 values rounded to bf16.
+# it packed and hands it to the worker that runs a call. Moved inside the call
+# (as before), a cold worker (spaces reuses idle ones, which keep what they
+# moved) first converted ~5 B parameters to bf16 and copied them over, in the
+# call's own GPU time. Now that happens when a worker starts, outside the
+# call's timer (metered.held_gpu) but not outside the quota. The weights are
+# the same either way: a blocking copy to the GPU converts the dtype on the CPU
+# (Module.to is blocking by default), the same CPU kernel as before.
 # A machine with a GPU of its own (the rig service's worker) moves them here
 # once too. Without either, the first call that runs on a GPU moves them.
-if os.environ.get("SPACES_ZERO_GPU") or torch.cuda.is_available():
+def _on_zero_gpu():
+    """ZeroGPU as spaces itself reads SPACES_ZERO_GPU ("1", "t", "true"; not "false" or "0")."""
+    try:
+        from spaces.config import Config
+    except Exception:
+        return False
+    return bool(Config.zero_gpu)
+
+
+if _on_zero_gpu() or torch.cuda.is_available():
     _log("Moving the pipelines to the GPU at startup...")
     _move_to_gpu()
 
 
-# The text encoders only ever encode the 24 tags of LayerDiff 3D's two passes
-# (KDiffusionStableDiffusionXLPipeline.cache_tag_embeds), and then are dropped.
-# On ZeroGPU a call's process does not keep what it caches, so every call put
-# both encoders (~0.8 B parameters) on the GPU to encode the same 24 tags. The
-# first call that encodes them, on the GPU in bf16 as before, leaves them in
-# this file, and later calls (later processes) read those very tensors.
-def _tag_embeds_path():
-    import hashlib
-    import transformers
-
-    checkpoints = [str(getattr(encoder.config, "_name_or_path", "")) for encoder in
-                   (_layerdiff_pipe.text_encoder, _layerdiff_pipe.text_encoder_2)]
-    key = json.dumps([REPO_LAYERDIFF, *checkpoints, str(torch.__version__), str(transformers.__version__)])
-    return os.path.join(tempfile.gettempdir(), f"seethrough_tag_embeds_{hashlib.sha1(key.encode()).hexdigest()[:16]}.pt")
-
-
-_TAG_EMBEDS = _tag_embeds_path()
-
-
-def _tag_embeds():
-    """The LayerDiff pipeline's tag embeddings in place: kept, read back, or encoded on the GPU and written."""
+def _encode_tags():
+    """The 24 tags encoded as apply_layerdiff did: both encoders on the GPU in bf16, the two batches, the encoders dropped."""
     pipe = _layerdiff_pipe
-    if pipe._cached_prompt_embeds:
-        return
-    if os.path.exists(_TAG_EMBEDS):
-        pipe._cached_prompt_embeds = torch.load(_TAG_EMBEDS)
-        return
     t0 = time.time()
     pipe.text_encoder.to(dtype=torch.bfloat16, device="cuda")
     pipe.text_encoder_2.to(dtype=torch.bfloat16, device="cuda")
-    # Encodes the 24 tags in their two batches and drops the encoders, as apply_layerdiff did.
     pipe.cache_tag_embeds()
-    partial = f"{_TAG_EMBEDS}.{os.getpid()}"
-    torch.save(pipe._cached_prompt_embeds, partial)
-    os.replace(partial, _TAG_EMBEDS)
-    _log(f"Tag embeddings encoded and kept ({time.time() - t0:.1f}s)")
+    _log(f"Tag embeddings encoded ({time.time() - t0:.1f}s)")
+
+
+def _tag_embeds():
+    """The LayerDiff pipeline's tag embeddings in place (tag_embeds.py): kept, read back, or encoded and written."""
+    pipe = _layerdiff_pipe
+    if pipe._cached_prompt_embeds:
+        return
+    checkpoints = [REPO_LAYERDIFF] + [str(getattr(encoder.config, "_name_or_path", ""))
+                                      for encoder in (pipe.text_encoder, pipe.text_encoder_2)]
+    tag_embeds.ready(pipe, checkpoints, _encode_tags, _log)
 
 
 def _ready():
