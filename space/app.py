@@ -70,9 +70,12 @@ import utils.inference_utils as _inf
 
 
 def _move_to_gpu():
+    """
+    Both pipelines on the GPU in bf16, once. Called at startup when there is a
+    GPU to put them on (below); otherwise by the first call that runs on one.
+    """
     global _models_on_gpu
     if _models_on_gpu:
-        _log("Models already on GPU, skipping transfer.")
         return
 
     t0 = time.time()
@@ -94,6 +97,19 @@ def _move_to_gpu():
     _inf.marigold_pipeline = _marigold_pipe
 
     _models_on_gpu = True
+
+
+# ZeroGPU wants a model put on 'cuda' here, at the top of the module: it keeps
+# it packed and lends it with the GPU to every call. Moved inside the call (as
+# before), every decomposition first converted ~5 B parameters to bf16 on the
+# CPU and copied them over, in its own GPU time: what a call's process does to
+# the module's globals (_models_on_gpu) does not outlive the call there. The
+# weights end up the same either way: the same fp32 values rounded to bf16.
+# A machine with a GPU of its own (the rig service's worker) moves them here
+# once too. Without either, the first call that runs on a GPU moves them.
+if os.environ.get("SPACES_ZERO_GPU") or torch.cuda.is_available():
+    _log("Moving the pipelines to the GPU at startup...")
+    _move_to_gpu()
 
 
 _SKIP_TAGS = {"src_img", "src_head", "reconstruction"}
