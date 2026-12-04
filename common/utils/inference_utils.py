@@ -317,7 +317,8 @@ def _apply_layerdiff_canvas(pipeline, imgp, saved, seed, num_inference_steps, ta
 
     rng = torch.Generator(device=pipeline.unet.device).manual_seed(seed)
 
-    def run(tags, page, group_index):
+    def run(tags, page, group_index, keep=None):
+        '''The pass's parts for tags; with keep, only those tags' are decoded (the rest None).'''
         return pipeline(
             strength=1.0,
             num_inference_steps=num_inference_steps,
@@ -329,6 +330,7 @@ def _apply_layerdiff_canvas(pipeline, imgp, saved, seed, num_inference_steps, ta
             fullpage=page,
             group_index=group_index,
             size_condition=condition,
+            decode_frames=None if keep is None else [i for i, tag in enumerate(tags) if tag in keep],
         ).images
 
     tag_version = pipeline.unet.get_tag_version()
@@ -387,7 +389,8 @@ def _apply_layerdiff_canvas(pipeline, imgp, saved, seed, num_inference_steps, ta
             hair_page, hair_placement = fit_pad_resize(input_hair, (head_resolution, head_resolution))
             Image.fromarray(hair_page).save(osp.join(saved, 'src_hair.png'))
             _, hx, hy, hw, hh = hair_placement
-            for rst, tag in zip(run(BODY_TAGS_V3, hair_page, 0), BODY_TAGS_V3):
+            # All the body tags are sampled together, as the model learned them; only the hair is kept.
+            for rst, tag in zip(run(BODY_TAGS_V3, hair_page, 0, keep=('front hair', 'back hair')), BODY_TAGS_V3):
                 if tag not in ('front hair', 'back hair'):
                     continue
                 region = rst[hy: hy + hh, hx: hx + hw]
