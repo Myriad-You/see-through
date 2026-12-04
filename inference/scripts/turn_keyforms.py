@@ -2893,7 +2893,15 @@ def cut_crown(front, keys, log):
             hair[gap, 3] = 1.0
             log(f'filled {int(gap.sum())} px of {back[0]} under the crown')
     face_keys = keys.get('face', {})
-    for side in [None] + [s for s in SIDES if s in face_keys]:
+    poses = [None] + [s for s in SIDES if s in face_keys]
+    if not cut.any():
+        poses = []
+
+    def kept_at(side):
+        """Where the parts over the face, or the back hair under it, cover it at a pose's keys (they stay as they are below)."""
+        return (keyed_alpha(front, above, keys, side) > 0.9) | (keyed_alpha(front, back, keys, side) > 0.9)
+
+    for side, kept in zip(poses, per_side(kept_at, poses)):
         qy, qx = np.nonzero(cut)
         if not len(qy):
             break
@@ -2902,7 +2910,7 @@ def cut_crown(front, keys, log):
         else:
             tx, ty = turned_position(face_keys[side], qx.astype(np.float32), qy.astype(np.float32))
         ix = np.clip(np.round(tx).astype(int), 0, front.W - 1); iy = np.clip(np.round(ty).astype(int), 0, front.H - 1)
-        safe = (keyed_alpha(front, above, keys, side)[iy, ix] > 0.9) | (keyed_alpha(front, back, keys, side)[iy, ix] > 0.9)
+        safe = kept[iy, ix]
         cut[qy[~safe], qx[~safe]] = False
     face[..., 3] *= 1 - cut
     log(f'cut the crown above y {hairline} and the temples: {int(cut.sum())} px')
