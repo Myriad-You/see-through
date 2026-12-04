@@ -2592,25 +2592,49 @@ CROWN_FILL_RADIUS = 8
 CROWN_UNDER = 0.1
 
 
+def keyed_layer_alpha(front, name, keys, side, maps):
+    """One layer's coverage drawn at its key for `side` (rest when None). maps: the lattices' maps by family, kept by the caller."""
+    a = front.layers[name][..., 3]
+    family = family_of(name)
+    key = keys.get(family, {}).get(side) if side else None
+    if key is not None:
+        if family not in maps:
+            maps[family] = lattice_maps(key, front.W, front.H)
+        a = cv2.remap(a, *maps[family], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        # The lattice clamps past its box; the layer itself is not there.
+        x0, y0, x1, y1 = (int(round(v)) for v in key['box'])
+        inside = np.zeros_like(a)
+        inside[max(0, y0):max(0, y1 + 1), max(0, x0):max(0, x1 + 1)] = 1
+        a = a * inside
+    return a
+
+
 def keyed_alpha(front, names, keys, side):
     """The coverage of the given layers drawn at their keys for `side` (rest when None)."""
     cover = np.zeros((front.H, front.W), np.float32)
     maps = {}
     for name in names:
-        a = front.layers[name][..., 3]
-        family = family_of(name)
-        key = keys.get(family, {}).get(side) if side else None
-        if key is not None:
-            if family not in maps:
-                maps[family] = lattice_maps(key, front.W, front.H)
-            a = cv2.remap(a, *maps[family], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            # The lattice clamps past its box; the layer itself is not there.
-            x0, y0, x1, y1 = (int(round(v)) for v in key['box'])
-            inside = np.zeros_like(a)
-            inside[max(0, y0):max(0, y1 + 1), max(0, x0):max(0, x1 + 1)] = 1
-            a = a * inside
-        cover = np.maximum(cover, a)
+        cover = np.maximum(cover, keyed_layer_alpha(front, name, keys, side, maps))
     return cover
+
+
+def bare_above(front, keys, side, at):
+    """
+    For each layer index in `at`, where the layers above it, drawn at their
+    keys for `side`, leave it bare (coverage under 0.5): keyed_alpha(front,
+    front.order[i + 1:], keys, side) < 0.5, with each layer drawn once for all
+    of them rather than once for each layer under it. The maximum is the same
+    in any order.
+    """
+    cover = np.zeros((front.H, front.W), np.float32)
+    maps = {}
+    out = {}
+    for i in range(len(front.order) - 1, -1, -1):
+        if i in at:
+            out[i] = cover < 0.5
+        if i > min(at, default=len(front.order)):
+            cover = np.maximum(cover, keyed_layer_alpha(front, front.order[i], keys, side, maps))
+    return out
 
 
 # A hat turns with the head, and so does the top of the fringe under it, but
@@ -3133,6 +3157,12 @@ def bake(front, turned, keys, log, pictures=None, comb=False):
         front.unbaked = {name: front.layers[name][..., :3].copy() for name in front.order
                          if BAKED.get(name) or lock_family(name)}
     unbaked = front.unbaked
+    # Whether what lies over a layer, at its keys for a turn, leaves it bare: asked for the back hair,
+    # and for every baked layer when combing. Coverage alone, which baking leaves as it is.
+    asks = {li for li, name in enumerate(front.order)
+            if (BAKED.get(name) or lock_family(name)) in keys
+            and ((BAKED.get(name) or lock_family(name)) == 'back-hair' or comb)}
+    bares = {}
     for li, name in enumerate(front.order):
         family = BAKED.get(name) or lock_family(name)
         if not family or family not in keys:
@@ -3167,7 +3197,9 @@ def bake(front, turned, keys, log, pictures=None, comb=False):
             bare = None
             if family == 'back-hair' or comb:
                 # Whether what lies over the part, at its keys for this turn, leaves it bare there.
-                bare = keyed_alpha(front, front.order[li + 1:], keys, side)[iy, ix] < 0.5
+                if side not in bares:
+                    bares[side] = bare_above(front, keys, side, asks)
+                bare = bares[side][li][iy, ix]
             if family == 'back-hair':
                 # Where nothing keyed covers it at this turn, the back hair is what shows of
                 # the scalp there: whatever hair the turn has on top.
