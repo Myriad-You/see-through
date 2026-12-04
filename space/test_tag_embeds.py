@@ -91,16 +91,78 @@ def test_a_file_of_other_embeddings_is_not_used():
         assert len(calls) == 3
 
 
-def test_writers_at_once_leave_one_whole_file():
+def test_readers_only_ever_see_a_whole_file():
+    '''Eight writers, each with embeddings of its own, while readers keep reading: every read is one writer's whole.'''
     with tempfile.TemporaryDirectory() as folder:
-        source = pipe()
-        encoder(source, [])()
         path = tag_embeds.cache_path(CHECKPOINTS, GPU, folder)
-        threads = [threading.Thread(target=tag_embeds.save, args=(path, source._cached_prompt_embeds)) for _ in range(8)]
-        [t.start() for t in threads]
-        [t.join() for t in threads]
+        written = []
+        for seed in range(8):
+            source = pipe()
+            encoder(source, [], seed)()
+            written.append(source._cached_prompt_embeds)
+        stop = threading.Event()
+        seen, torn = [], []
+
+        def read():
+            while not stop.is_set():
+                if not os.path.exists(path):
+                    continue
+                try:
+                    got = torch.load(path)
+                except Exception as error:  # a file read while it was being written
+                    torn.append(repr(error))
+                    continue
+                seen.append(next((i for i, w in enumerate(written) if same(got, w)), None))
+
+        readers = [threading.Thread(target=read) for _ in range(3)]
+        [t.start() for t in readers]
+        writers = [threading.Thread(target=tag_embeds.save, args=(path, w)) for w in written * 4]
+        [t.start() for t in writers]
+        [t.join() for t in writers]
+        stop.set()
+        [t.join() for t in readers]
+        assert torn == [], torn[:3]
+        assert seen and None not in seen
+        assert any(same(torch.load(path), w) for w in written)
         assert os.listdir(folder) == [os.path.basename(path)]
-        assert same(torch.load(path), source._cached_prompt_embeds)
+
+
+def test_a_torn_file_goes_even_when_the_new_one_cannot_be_written():
+    with tempfile.TemporaryDirectory() as folder:
+        calls = []
+        run(pipe(), calls, folder)
+        path = tag_embeds.cache_path(CHECKPOINTS, GPU, folder)
+        with open(path, 'r+b') as f:
+            f.truncate(100)
+        real = tag_embeds.save
+
+        def fail(*_):
+            raise OSError('disk full')
+
+        tag_embeds.save = fail
+        lines = []
+        try:
+            assert run(pipe(), calls, folder, lines=lines) == 'encoded' and calls == [1, 1]
+        finally:
+            tag_embeds.save = real
+        assert not os.path.exists(path)
+        assert any('unusable' in line for line in lines) and any('not kept' in line for line in lines)
+
+
+def test_partials_a_killed_writer_left_are_cleared():
+    with tempfile.TemporaryDirectory() as folder:
+        old = os.path.join(folder, tag_embeds.PREFIX + 'x.pt.abc.partial')
+        fresh = os.path.join(folder, tag_embeds.PREFIX + 'x.pt.def.partial')
+        other = os.path.join(folder, 'someone_else.partial')
+        for name in (old, fresh, other):
+            open(name, 'w').close()
+        then = os.path.getmtime(old) - tag_embeds.STALE_SECONDS - 1
+        os.utime(old, (then, then))
+        os.utime(other, (then, then))
+        run(pipe(), [], folder)
+        names = sorted(os.listdir(folder))
+        assert os.path.basename(old) not in names
+        assert os.path.basename(fresh) in names and os.path.basename(other) in names
 
 
 def test_without_a_gpu_to_key_on_it_encodes_as_before():

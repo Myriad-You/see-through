@@ -1,9 +1,10 @@
 """
 LayerDiff 3D's text encoders only ever encode the 24 tags of its two passes
 (KDiffusionStableDiffusionXLPipeline.cache_tag_embeds), after which the
-pipeline drops them. On ZeroGPU a call's process keeps nothing it caches, so
-a cold worker put both encoders (~0.8 B parameters) on the GPU to encode the
-same 24 tags again.
+pipeline drops them. On ZeroGPU what a worker caches lasts only as long as
+that worker (spaces reuses an idle one, and starts new ones), so every new
+worker put both encoders (~0.8 B parameters) on the GPU to encode the same
+24 tags again.
 
 The first call that needs them encodes them as before (encoders on the GPU in
 bf16, the same two batches) and leaves those very tensors in a file; later
@@ -16,10 +17,12 @@ embeddings as encoding gives them, is removed and the tags encoded again.
 Nothing here is imported or computed before a GPU call: the app imports this
 module, which imports only the standard library at its top.
 """
+import glob
 import hashlib
 import json
 import os
 import tempfile
+import time
 
 # The tags cache_tag_embeds encodes for a v3 model, in its two batches.
 BODY_TAGS = ['front hair', 'back hair', 'head', 'neck', 'neckwear', 'topwear', 'handwear', 'bottomwear', 'legwear',
@@ -30,6 +33,9 @@ TAGS = BODY_TAGS + HEAD_TAGS
 # Each tag's [prompt_embeds, pooled_prompt_embeds] as SDXL's two encoders give them: 77 tokens of
 # CLIP-L's 768 and OpenCLIP bigG's 1280 features side by side, and bigG's pooled 1280.
 SHAPES = ((1, 77, 2048), (1, 1280))
+PREFIX = 'seethrough_tag_embeds_'
+# A partial file this old was left by a writer that was killed (a write takes a second or so).
+STALE_SECONDS = 600
 
 
 def gpu_identity():
@@ -47,7 +53,7 @@ def cache_path(checkpoints, gpu, folder=None):
 
     key = json.dumps([list(checkpoints), str(torch.__version__), str(transformers.__version__), list(gpu)])
     return os.path.join(folder or tempfile.gettempdir(),
-                        f"seethrough_tag_embeds_{hashlib.sha1(key.encode()).hexdigest()[:16]}.pt")
+                        f"{PREFIX}{hashlib.sha1(key.encode()).hexdigest()[:16]}.pt")
 
 
 def valid(embeds):
@@ -84,10 +90,25 @@ def load(path, log):
     return None
 
 
+def clear_stale(folder, now=None):
+    """Removes the partial files writers killed mid-write left in folder (older than STALE_SECONDS); returns how many."""
+    now = time.time() if now is None else now
+    removed = 0
+    for partial in glob.glob(os.path.join(folder, PREFIX + '*.partial')):
+        try:
+            if now - os.path.getmtime(partial) > STALE_SECONDS:
+                os.remove(partial)
+                removed += 1
+        except OSError:  # another process removed or renamed it
+            pass
+    return removed
+
+
 def save(path, embeds):
     """embeds written to path whole or not at all, whoever else writes it at the same time."""
     import torch
 
+    clear_stale(os.path.dirname(path))
     with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".",
                                      suffix=".partial", delete=False) as f:
         partial = f.name
