@@ -892,7 +892,8 @@ with gr.Blocks(title="See-through: Layer Decomposition") as demo:
 # five decompositions at once lost some of them that way. The lines above
 # already say how many of each kind run at once; this is only how many may
 # wait for their turn.
-QUEUE_ROOM = int(os.environ.get("QUEUE_ROOM", "64"))
+# At least one: a queue of none would turn every call away.
+QUEUE_ROOM = max(1, int(os.environ.get("QUEUE_ROOM", "64")))
 demo.queue(max_size=QUEUE_ROOM)
 
 if __name__ == "__main__":
