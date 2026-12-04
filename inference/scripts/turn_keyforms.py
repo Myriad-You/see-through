@@ -3086,16 +3086,24 @@ def comb_strands(layer, region):
     """Averages `layer`'s colour along its strands inside `region`, blending in over 3 px from its edge."""
     drawn = layer[..., 3] > 0.5
     dx, dy = strand_direction(layer[..., :3], drawn & ~region)
-    ys, xs = np.mgrid[0:layer.shape[0], 0:layer.shape[1]].astype(np.float32)
+    # Only region's pixels change (blend is 0 elsewhere): they alone are combed. Each is resampled
+    # from wherever its strand runs, the whole layer, as before.
+    rows, cols = np.flatnonzero(region.any(1)), np.flatnonzero(region.any(0))
+    if not len(rows):
+        return
+    ya, yb, xa, xb = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+    ys, xs = np.mgrid[ya:yb, xa:xb].astype(np.float32)
+    dx, dy = dx[ya:yb, xa:xb], dy[ya:yb, xa:xb]
     src = np.concatenate([layer[..., :3] * drawn[..., None], drawn[..., None].astype(np.float32)], 2)
-    total = np.zeros_like(src)
+    total = np.zeros((yb - ya, xb - xa, 4), src.dtype)
     for t in range(-COMB_REACH, COMB_REACH + 1):
         g = np.exp(-0.5 * (2 * t / COMB_REACH) ** 2)
         total += g * cv2.remap(src, xs + t * dx, ys + t * dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
     combed = total[..., :3] / np.maximum(total[..., 3:], 1e-4)
-    edge = cv2.distanceTransform(region.astype(np.uint8), cv2.DIST_L2, 3)
-    blend = (np.clip(edge / 3, 0, 1) * region * (total[..., 3] > 1e-3))[..., None]
-    layer[..., :3] = layer[..., :3] * (1 - blend) + combed * blend
+    edge = cv2.distanceTransform(region.astype(np.uint8), cv2.DIST_L2, 3)[ya:yb, xa:xb]
+    blend = (np.clip(edge / 3, 0, 1) * region[ya:yb, xa:xb] * (total[..., 3] > 1e-3))[..., None]
+    part = layer[ya:yb, xa:xb, :3]
+    layer[ya:yb, xa:xb, :3] = part * (1 - blend) + combed * blend
 
 
 # The fringe's hidden top keeps the decomposition's strands, and right above
