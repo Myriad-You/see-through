@@ -2629,11 +2629,15 @@ def bare_above(front, keys, side, at):
     cover = np.zeros((front.H, front.W), np.float32)
     maps = {}
     out = {}
+    # A family's maps are kept until its last layer down (two ears, an eye's parts) and no longer.
+    last = {family_of(name): i for i, name in reversed(list(enumerate(front.order)))}
     for i in range(len(front.order) - 1, -1, -1):
         if i in at:
             out[i] = cover < 0.5
         if i > min(at, default=len(front.order)):
             cover = np.maximum(cover, keyed_layer_alpha(front, front.order[i], keys, side, maps))
+        if last.get(family_of(front.order[i])) == i:
+            maps.pop(family_of(front.order[i]), None)
     return out
 
 
@@ -3170,7 +3174,8 @@ def bake(front, turned, keys, log, pictures=None, comb=False):
     asks = {li for li, name in enumerate(front.order)
             if (BAKED.get(name) or lock_family(name)) in keys
             and ((BAKED.get(name) or lock_family(name)) == 'back-hair' or comb)}
-    bares = {}
+    # Every turn's at once (the layers' coverage is all they read).
+    bares = dict(zip(turned, per_side(lambda side: bare_above(front, keys, side, asks), turned))) if asks else {}
     for li, name in enumerate(front.order):
         family = BAKED.get(name) or lock_family(name)
         if not family or family not in keys:
@@ -3205,8 +3210,6 @@ def bake(front, turned, keys, log, pictures=None, comb=False):
             bare = None
             if family == 'back-hair' or comb:
                 # Whether what lies over the part, at its keys for this turn, leaves it bare there.
-                if side not in bares:
-                    bares[side] = bare_above(front, keys, side, asks)
                 bare = bares[side][li][iy, ix]
             if family == 'back-hair':
                 # Where nothing keyed covers it at this turn, the back hair is what shows of
@@ -3350,6 +3353,19 @@ def hidden_ears(front, turned, fits, log):
             sa = carried[..., 3:4]
             out = np.concatenate([out[..., :3] * (1 - sa) + carried[..., :3] * sa, sa + out[..., 3:4] * (1 - sa)], 2)
     return out
+
+
+def per_side(fn, sides):
+    """
+    fn(side) for each side, each on a thread of its own, the answers in the
+    sides' order. For work on one turn that reads what the others' does not
+    change (most of it resampling and filtering, outside the interpreter's
+    lock); whatever it would change in shared state, or log, the caller does
+    with the answers, in order, as before.
+    """
+    sides = list(sides)
+    with ThreadPoolExecutor(max_workers=max(1, len(sides))) as pool:
+        return list(pool.map(fn, sides))
 
 
 # How many parts of one direction are fitted at once. The four directions have a process each, and the
@@ -3860,7 +3876,9 @@ def _turn_keyforms(front_path, turned_paths, log, pictures):
         clips = [(mask, host) for (mask, earring), host in zip(pieces, hosts)
                  if host == 'front-hair' or (host == 'back-hair' and earring is False)]
     if pieces:
-        for side, t in turned.items():
+        def matched(side):
+            """Where each piece went on one turn. Reads only that turn's keys of the pieces' hosts."""
+            t = turned[side]
             turned_rgb = drawn[side][0] if side in drawn else t.composite()
             found = []
             for (mask, earring), host in zip(pieces, hosts):
@@ -3878,6 +3896,9 @@ def _turn_keyforms(front_path, turned_paths, log, pictures):
                 else:
                     center = (cx, cy)
                 found.append(match_piece(mask, front_rgb, turned_rgb, side, host == 'ears', center))
+            return found
+
+        for side, found in zip(turned, per_side(matched, turned)):
             lattice = accessory_lattice(found)
             for family in ACCESSORIES:
                 if family not in own:
@@ -3928,8 +3949,15 @@ def _turn_keyforms(front_path, turned_paths, log, pictures):
     turned_pictures = {side: drawn[side][0] for side in turned if side in drawn} if drawn else None
     if turned_pictures:
         # The turned decompositions paint over alike; their pictures say what is on top there.
-        for side, picture in turned_pictures.items():
-            cut_by_picture(turned[side], picture, lambda line, side=side: log(f'{side:5s} {line}'))
+        def cut_turned(side):
+            """One turned decomposition cut by its picture (it alone changes): what it said."""
+            said = []
+            cut_by_picture(turned[side], turned_pictures[side], said.append)
+            return said
+
+        for side, said in zip(turned_pictures, per_side(cut_turned, turned_pictures)):
+            for line in said:
+                log(f'{side:5s} {line}')
     cut_crown(front, complete, log)
     seconds['cuts'] = round(time.time() - started, 1)
     if not drawn:
