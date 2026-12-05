@@ -367,6 +367,7 @@ class KDiffusionStableDiffusionXLPipeline(StableDiffusionXLImg2ImgPipeline):
             known_latents: Optional[torch.FloatTensor] = None,
             known_mask: Optional[torch.FloatTensor] = None,
             size_condition: Optional[Tuple[int, int]] = None,
+            decode_frames: Optional[List[int]] = None,
     ):
         '''
         known_latents / known_mask: optional inpainting constraint, shaped like the
@@ -377,6 +378,10 @@ class KDiffusionStableDiffusionXLPipeline(StableDiffusionXLImg2ImgPipeline):
         size_condition: the (h, w) given to SDXL's size conditioning instead of
         the sample's own. LayerDiff 3D was trained with 1280×1280 throughout, so
         a sample of another shape can keep the condition it was trained on.
+
+        decode_frames: the frames to decode, by index; the others are left
+        undecoded and None in the output. Each frame is decoded on its own, so
+        the ones decoded come out as they would with all of them.
         '''
 
         device = self.unet.device
@@ -513,11 +518,23 @@ class KDiffusionStableDiffusionXLPipeline(StableDiffusionXLImg2ImgPipeline):
         if self.trans_vae is None:
             return latents
 
+        return self.decode_latents(latents, page_alpha, decode_frames)
+
+    @torch.inference_mode()
+    def decode_latents(self, latents, page_alpha, decode_frames=None):
+        '''
+        The frame latents [F, 4, h, w] decoded one frame at a time to RGBA
+        uint8; with decode_frames (indices), only those, the rest None.
+        '''
         latents = latents.to(dtype=self.trans_vae.dtype, device=self.trans_vae.device) / self.vae.config.scaling_factor
 
         vis_list = []
         res_list = []
-        for latent in latents:
+        for index, latent in enumerate(latents):
+            if decode_frames is not None and index not in decode_frames:
+                vis_list.append(None)
+                res_list.append(None)
+                continue
             latent = latent[None]
             result_list, vis_list_batch = self.trans_vae.decoder(self.vae, latent, mask=page_alpha)
             vis_list += vis_list_batch

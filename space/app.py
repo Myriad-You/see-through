@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(_root, "common"))
 from PIL import Image
 
 import metered
+import tag_embeds
 
 # The passes hand each other their parts as PNG files (about fifty written and read back for one
 # decomposition) and nothing keeps them. Written with little compression they are the same pixels,
@@ -70,9 +71,12 @@ import utils.inference_utils as _inf
 
 
 def _move_to_gpu():
+    """
+    Both pipelines on the GPU in bf16, once. Called at startup when there is a
+    GPU to put them on (below); otherwise by the first call that runs on one.
+    """
     global _models_on_gpu
     if _models_on_gpu:
-        _log("Models already on GPU, skipping transfer.")
         return
 
     t0 = time.time()
@@ -80,8 +84,7 @@ def _move_to_gpu():
     _layerdiff_pipe.vae.to(dtype=torch.bfloat16, device="cuda")
     _layerdiff_pipe.trans_vae.to(dtype=torch.bfloat16, device="cuda")
     _layerdiff_pipe.unet.to(dtype=torch.bfloat16, device="cuda")
-    _layerdiff_pipe.text_encoder.to(dtype=torch.bfloat16, device="cuda")
-    _layerdiff_pipe.text_encoder_2.to(dtype=torch.bfloat16, device="cuda")
+    # Not the text encoders: they only ever encode the 24 tags (_tag_embeds).
     _log(f"LayerDiff on GPU ({time.time() - t0:.1f}s)")
 
     t0 = time.time()
@@ -94,6 +97,56 @@ def _move_to_gpu():
     _inf.marigold_pipeline = _marigold_pipe
 
     _models_on_gpu = True
+
+
+# ZeroGPU wants a model put on 'cuda' here, at the top of the module: it keeps
+# it packed and hands it to the worker that runs a call. Moved inside the call
+# (as before), a cold worker (spaces reuses idle ones, which keep what they
+# moved) first converted ~5 B parameters to bf16 and copied them over, in the
+# call's own GPU time. Now that happens when a worker starts, outside the
+# call's timer (metered.held_gpu) but not outside the quota. The weights are
+# the same either way: a blocking copy to the GPU converts the dtype on the CPU
+# (Module.to is blocking by default), the same CPU kernel as before.
+# A machine with a GPU of its own (the rig service's worker) moves them here
+# once too. Without either, the first call that runs on a GPU moves them.
+def _on_zero_gpu():
+    """ZeroGPU as spaces itself reads SPACES_ZERO_GPU ("1", "t", "true"; not "false" or "0")."""
+    try:
+        from spaces.config import Config
+    except Exception:
+        return False
+    return bool(Config.zero_gpu)
+
+
+if _on_zero_gpu() or torch.cuda.is_available():
+    _log("Moving the pipelines to the GPU at startup...")
+    _move_to_gpu()
+
+
+def _encode_tags():
+    """The 24 tags encoded as apply_layerdiff did: both encoders on the GPU in bf16, the two batches, the encoders dropped."""
+    pipe = _layerdiff_pipe
+    t0 = time.time()
+    pipe.text_encoder.to(dtype=torch.bfloat16, device="cuda")
+    pipe.text_encoder_2.to(dtype=torch.bfloat16, device="cuda")
+    pipe.cache_tag_embeds()
+    _log(f"Tag embeddings encoded ({time.time() - t0:.1f}s)")
+
+
+def _tag_embeds():
+    """The LayerDiff pipeline's tag embeddings in place (tag_embeds.py): kept, read back, or encoded and written."""
+    pipe = _layerdiff_pipe
+    if pipe._cached_prompt_embeds:
+        return
+    checkpoints = [REPO_LAYERDIFF] + [str(getattr(encoder.config, "_name_or_path", ""))
+                                      for encoder in (pipe.text_encoder, pipe.text_encoder_2)]
+    tag_embeds.ready(pipe, checkpoints, _encode_tags, _log)
+
+
+def _ready():
+    """What a GPU call needs before it runs a pipeline."""
+    _move_to_gpu()
+    _tag_embeds()
 
 
 _SKIP_TAGS = {"src_img", "src_head", "reconstruction"}
@@ -133,7 +186,7 @@ def _decompose(image, resolution, seed, tblr_split, output_scale=1, size_conditi
         raise gr.Error("Please upload an image.")
     _log(f"Resolution: {resolution}, Seed: {seed}, Image: {image.size}, Output scale: {output_scale}, Size condition: {size_condition}")
 
-    _move_to_gpu()
+    _ready()
     seed_everything(seed)
 
     global _scratch
@@ -270,7 +323,7 @@ def refine(image: Image.Image, canvas: str = "", target: str = "back hair", mode
         raise gr.Error("Please upload an image.")
     if target not in refine_hidden.OCCLUDERS:
         raise gr.Error(f"Target must be one of {sorted(refine_hidden.OCCLUDERS)}.")
-    _move_to_gpu()
+    _ready()
     resolution = _parse_canvas(canvas) if str(canvas).strip() else 1280
     tmpdir = tempfile.mkdtemp(prefix="seethrough_refine_")
     try:
