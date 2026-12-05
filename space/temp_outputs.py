@@ -95,19 +95,20 @@ def schedule(folder=None, interval=None, keep=None, gradio=None):
             f" removed once older than {keep}s")
     if gradio is not None:
         cache, delete_cache = gradio
-        if delete_cache:
-            frequency, age = delete_cache
-            line += f"; Gradio's cache {cache} swept every {frequency}s, files older than {age}s removed (delete_cache)"
+        frequency, age = delete_cache or (None, None)
+        if frequency and age:  # as Gradio decides whether to sweep at all
+            line += (f"; Gradio, once serving, removes the copies it made in {cache} (answers, uploads)"
+                     f" every {frequency}s once older than {age}s (delete_cache)")
         else:
-            line += f"; Gradio's cache {cache} never swept (no delete_cache)"
+            line += f"; Gradio's copies in {cache} are never removed (delete_cache={delete_cache!r})"
     return line
 
 
 def every(log, interval=None, keep=None, folder=None, stop=None, gradio=None):
     """
     A daemon thread that sweeps every interval seconds (the first after one
-    interval), until stop (a threading.Event, also thread.stop) is set. Once
-    it runs, logs schedule() (with gradio, see there).
+    interval), until stop (a threading.Event, also thread.stop) is set. Logs
+    schedule() (with gradio, see there) as it starts it.
     """
     interval = EVERY_SECONDS if interval is None else interval
     stop = stop or threading.Event()
@@ -124,6 +125,6 @@ def every(log, interval=None, keep=None, folder=None, stop=None, gradio=None):
 
     thread = threading.Thread(target=loop, name="temp-outputs", daemon=True)
     thread.stop = stop
+    log(schedule(folder, interval, keep, gradio))  # before the thread can say anything
     thread.start()
-    log(schedule(folder, interval, keep, gradio))
     return thread

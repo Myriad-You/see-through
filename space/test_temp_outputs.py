@@ -131,36 +131,56 @@ def test_a_folder_that_cannot_be_removed_is_not_said_removed():
 def test_files_outlast_every_job_that_can_still_use_them():
     # RIG_JOB_SECONDS is the rig service's job deadline, copied by hand; this keeps KEEP_SECONDS tied to it.
     assert temp_outputs.KEEP_SECONDS >= 2 * temp_outputs.RIG_JOB_SECONDS == 6 * HOUR
-    assert temp_outputs.EVERY_SECONDS <= HOUR
+    assert 60 <= temp_outputs.EVERY_SECONDS <= HOUR
     # The endpoints' own folders go sooner, yet long after the longest call (300 s on the GPU).
     assert 10 * 300 <= temp_outputs.OWN_SECONDS < temp_outputs.KEEP_SECONDS
 
 
+def gradio_part(cache, frequency, age):
+    return (f"; Gradio, once serving, removes the copies it made in {cache} (answers, uploads)"
+            f" every {frequency}s once older than {age}s (delete_cache)")
+
+
 def test_the_line_says_both_schedules():
     line = temp_outputs.schedule('/tmp', 3600, 3600, gradio=('/tmp/gradio', (3600, 21600)))
-    assert line == ("Temp files: folders /tmp/seethrough_* swept every 3600s, removed once older than 3600s;"
-                    " Gradio's cache /tmp/gradio swept every 3600s, files older than 21600s removed (delete_cache)")
-    assert temp_outputs.schedule('/tmp', gradio=('/tmp/gradio', None)).endswith(
-        "Gradio's cache /tmp/gradio never swept (no delete_cache)")
+    assert line == ("Temp files: folders /tmp/seethrough_* swept every 3600s, removed once older than 3600s"
+                    + gradio_part('/tmp/gradio', 3600, 21600))
 
 
-def test_the_app_says_in_its_log_what_it_clears():
-    '''The Space's log at startup: one line with the sweep's schedule and Gradio's delete_cache, as set.'''
+def test_a_delete_cache_gradio_would_not_run_is_said_so():
+    # Gradio sweeps only when both its frequency and age are set (route_utils.create_lifespan_handler).
+    for setting in (None, (3600, 0), (0, 21600)):
+        assert temp_outputs.schedule('/tmp', gradio=('/tmp/gradio', setting)).endswith(
+            f"; Gradio's copies in /tmp/gradio are never removed (delete_cache={setting!r})")
+
+
+def app_log(env):
+    '''The Temp files: lines app.py logs when imported (stubbed, as test_contract does) with env.'''
     script = (
         'import contextlib, sys; sys.path.insert(0, sys.argv[1]); import test_contract; '
         'test_contract.contextlib.redirect_stdout = lambda f: contextlib.nullcontext(); '
         'test_contract.load_app()')
+    run = subprocess.run([sys.executable, '-c', script, HERE], env=env, capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0, run.stderr[-3000:]
+    return [line for line in run.stdout.splitlines() if 'Temp files:' in line]
+
+
+def test_the_app_says_in_its_log_what_it_clears():
+    '''The Space's log at startup: one line with the sweep's schedule and Gradio's delete_cache, as set.'''
+    every, keep, own = temp_outputs.EVERY_SECONDS, temp_outputs.KEEP_SECONDS, temp_outputs.OWN_SECONDS
     with tempfile.TemporaryDirectory() as temp:
-        env = dict(os.environ, TMPDIR=temp, GRADIO_TEMP_DIR=os.path.join(temp, 'gradio'))
-        out = subprocess.run([sys.executable, '-c', script, HERE], env=env, capture_output=True, text=True,
-                             timeout=300).stdout
-        said = [line for line in out.splitlines() if 'Temp files:' in line]
-        assert len(said) == 1, out[-2000:]
-        assert said[0].endswith(
-            f"Temp files: folders {os.path.join(temp, 'seethrough_')}* swept every"
-            f" {temp_outputs.EVERY_SECONDS}s, removed once older than {temp_outputs.OWN_SECONDS}s;"
-            f" Gradio's cache {os.path.join(temp, 'gradio')} swept every {temp_outputs.EVERY_SECONDS}s,"
-            f" files older than {temp_outputs.KEEP_SECONDS}s removed (delete_cache)"), said[0]
+        env = {k: v for k, v in os.environ.items() if k != 'GRADIO_TEMP_DIR'}
+        env['TMPDIR'] = temp
+        # Gradio's own default, as on the Space: <temp>/gradio, resolved.
+        cache = os.path.realpath(os.path.join(temp, 'gradio'))
+        said = app_log(env)
+        assert said == [said[0]] and said[0].endswith(
+            f"Temp files: folders {os.path.join(temp, 'seethrough_')}* swept every {every}s,"
+            f" removed once older than {own}s" + gradio_part(cache, every, keep)), said
+        # A cache moved elsewhere is named as Gradio uses it.
+        env['GRADIO_TEMP_DIR'] = os.path.join(temp, 'elsewhere')
+        said = app_log(env)
+        assert len(said) == 1 and said[0].endswith(gradio_part(os.path.join(temp, 'elsewhere'), every, keep)), said
 
 
 def test_the_app_hands_gradio_the_schedule_and_starts_the_sweep():
