@@ -130,21 +130,23 @@ def ready(pipe, checkpoints, encode, log, gpu=None, folder=None):
     if pipe._cached_prompt_embeds:
         return "kept"
     try:
-        path = cache_path(checkpoints, gpu if gpu is not None else gpu_identity(), folder)
+        gpu = gpu if gpu is not None else gpu_identity()
+        path = cache_path(checkpoints, gpu, folder)
+        on = f" (on {gpu[0]}, {gpu[1]} SMs)"
     except Exception as error:
         log(f"Tag embeddings: no file to keep them in ({error!r}); encoding as before")
-        path = None
+        path, on = None, ""
     if path is not None and os.path.exists(path):
         embeds = load(path, log)
         if embeds is not None:
             pipe._cached_prompt_embeds = embeds
-            log(f"Tag embeddings read from {path}")
+            log(f"Tag embeddings read from {path}{on}")
             return "read"
     encode()
     if path is not None:
         try:
             save(path, pipe._cached_prompt_embeds)
-            log(f"Tag embeddings encoded and kept in {path}")
+            log(f"Tag embeddings encoded and kept in {path}{on}")
         except Exception as error:  # the next call encodes them again, as before
             log(f"Tag embeddings encoded, not kept ({error!r})")
     return "encoded"

@@ -44,13 +44,14 @@ def run(p, calls, folder, gpu=GPU, lines=None, seed=0):
 
 def test_encoded_once_then_read_bit_for_bit():
     with tempfile.TemporaryDirectory() as folder:
-        first, calls = pipe(), []
-        assert run(first, calls, folder) == 'encoded' and calls == [1]
+        first, calls, lines = pipe(), [], []
+        assert run(first, calls, folder, lines=lines) == 'encoded' and calls == [1]
+        assert any('kept in' in line and '(on Test GPU, 108 SMs)' in line for line in lines)
         assert run(first, calls, folder) == 'kept' and calls == [1]
         later, lines = pipe(), []
         assert run(later, calls, folder, lines=lines, seed=1) == 'read' and calls == [1]
         assert same(first._cached_prompt_embeds, later._cached_prompt_embeds)
-        assert any('read from' in line for line in lines)
+        assert any('read from' in line and '(on Test GPU, 108 SMs)' in line for line in lines)
         assert [n for n in os.listdir(folder) if n.endswith('.partial')] == []
 
 
