@@ -380,8 +380,8 @@ def gpu_queue(**own):
 
 # Gradio's copies of answers and uploads, which callers fetch and pass back,
 # stay temp_outputs.KEEP_SECONDS; the endpoints' own folders, which no caller
-# sees, temp_outputs.OWN_SECONDS (temp_outputs.py).
-_temp_sweep = temp_outputs.every(_log)
+# sees, temp_outputs.OWN_SECONDS (temp_outputs.py). The sweep starts below,
+# once the Blocks exist, and says both schedules in the log.
 with gr.Blocks(title="See-through: Layer Decomposition",
                delete_cache=(temp_outputs.EVERY_SECONDS, temp_outputs.KEEP_SECONDS)) as demo:
     # Every endpoint's last output: {"gpu_ms": n} (metered.py).
@@ -653,6 +653,7 @@ with gr.Blocks(title="See-through: Layer Decomposition",
 # At least one: a queue of none would turn every call away.
 QUEUE_ROOM = max(1, int(os.environ.get("QUEUE_ROOM", "64")))
 demo.queue(max_size=QUEUE_ROOM)
+_temp_sweep = temp_outputs.every(_log, gradio=(demo.GRADIO_CACHE, demo.delete_cache))
 
 if __name__ == "__main__":
     demo.launch()

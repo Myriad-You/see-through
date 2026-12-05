@@ -83,10 +83,31 @@ def sweep(folder=None, keep=None, now=None):
     return sorted(removed)
 
 
-def every(log, interval=None, keep=None, folder=None, stop=None):
+def schedule(folder=None, interval=None, keep=None, gradio=None):
+    """
+    The line that says what is cleared: this app's folders (as every() sweeps
+    them) and, given gradio=(its cache folder, delete_cache), Gradio's cache.
+    """
+    folder = folder or tempfile.gettempdir()
+    interval = EVERY_SECONDS if interval is None else interval
+    keep = OWN_SECONDS if keep is None else keep
+    line = (f"Temp files: folders {os.path.join(folder, PREFIX)}* swept every {interval}s,"
+            f" removed once older than {keep}s")
+    if gradio is not None:
+        cache, delete_cache = gradio
+        if delete_cache:
+            frequency, age = delete_cache
+            line += f"; Gradio's cache {cache} swept every {frequency}s, files older than {age}s removed (delete_cache)"
+        else:
+            line += f"; Gradio's cache {cache} never swept (no delete_cache)"
+    return line
+
+
+def every(log, interval=None, keep=None, folder=None, stop=None, gradio=None):
     """
     A daemon thread that sweeps every interval seconds (the first after one
-    interval), until stop (a threading.Event, also thread.stop) is set.
+    interval), until stop (a threading.Event, also thread.stop) is set. Once
+    it runs, logs schedule() (with gradio, see there).
     """
     interval = EVERY_SECONDS if interval is None else interval
     stop = stop or threading.Event()
@@ -104,4 +125,5 @@ def every(log, interval=None, keep=None, folder=None, stop=None):
     thread = threading.Thread(target=loop, name="temp-outputs", daemon=True)
     thread.stop = stop
     thread.start()
+    log(schedule(folder, interval, keep, gradio))
     return thread
