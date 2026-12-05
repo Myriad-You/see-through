@@ -40,6 +40,7 @@ REPO_DEPTH = "24yearsold/seethroughv0.0.1_marigold"
 
 
 from endpoints_cpu import log as _log
+import temp_outputs
 
 
 # --------------- Preload models to CPU at startup ---------------
@@ -377,7 +378,12 @@ def gpu_queue(**own):
     return dict(concurrency_id="gpu", concurrency_limit=GPU_AT_ONCE) if GPU_QUEUE else own
 
 
-with gr.Blocks(title="See-through: Layer Decomposition") as demo:
+# Gradio's copies of answers and uploads, which callers fetch and pass back,
+# stay temp_outputs.KEEP_SECONDS; the endpoints' own folders, which no caller
+# sees, temp_outputs.OWN_SECONDS (temp_outputs.py).
+_temp_sweep = temp_outputs.every(_log)
+with gr.Blocks(title="See-through: Layer Decomposition",
+               delete_cache=(temp_outputs.EVERY_SECONDS, temp_outputs.KEEP_SECONDS)) as demo:
     # Every endpoint's last output: {"gpu_ms": n} (metered.py).
     receipt = gr.JSON(visible=False)
     gr.Markdown(
