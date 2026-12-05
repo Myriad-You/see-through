@@ -4,6 +4,11 @@
 # history and common/assets (kept in LFS there) alone. Review with
 # `git -C <space> diff --stat`, then commit and push from there.
 #
+# Not copied, as it is the Space's own: its README's front matter pins
+# sdk_version: 6.33.0 (the Gradio api_contract.json was written with, and
+# that requirements.txt's pins are chosen for) and python_version: "3.10".
+# Move them together with those.
+#
 #   space/sync.sh ~/hf/see-through-demo
 set -euo pipefail
 
