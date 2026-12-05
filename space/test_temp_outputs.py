@@ -65,60 +65,87 @@ def test_a_missing_folder_is_nothing_to_sweep():
     assert temp_outputs.sweep('/nonexistent/seethrough-test', keep=HOUR) == []
 
 
-def test_the_thread_sweeps_on_its_schedule():
+def gone(path, within=5):
+    deadline = time.time() + within
+    while os.path.exists(path) and time.time() < deadline:
+        time.sleep(0.05)
+    return not os.path.exists(path)
+
+
+def test_the_thread_sweeps_on_its_schedule_until_stopped():
     with tempfile.TemporaryDirectory() as folder:
-        made(folder, 'seethrough_out_a/', 'a.psd')
         lines = []
+        first = made(folder, 'seethrough_out_a/', 'a.psd')
         thread = temp_outputs.every(lines.append, interval=0.2, keep=0, folder=folder)
-        assert thread.daemon
-        deadline = time.time() + 5
-        while os.path.exists(os.path.join(folder, 'seethrough_out_a')) and time.time() < deadline:
-            time.sleep(0.05)
-        assert not os.path.exists(os.path.join(folder, 'seethrough_out_a'))
-        made(folder, 'seethrough_out_b/', 'b.psd')
-        deadline = time.time() + 5
-        while os.path.exists(os.path.join(folder, 'seethrough_out_b')) and time.time() < deadline:
-            time.sleep(0.05)
-        assert not os.path.exists(os.path.join(folder, 'seethrough_out_b'))
-        assert any('removed 1 older than 0s' in line for line in lines)
+        try:
+            assert thread.daemon
+            assert gone(first)
+            assert gone(made(folder, 'seethrough_out_b/', 'b.psd'))
+            assert any('removed 1 older than 0s' in line for line in lines)
+        finally:
+            thread.stop.set()
+            thread.join(5)
+        assert not thread.is_alive()
 
 
-def test_a_failed_sweep_is_said_and_the_next_one_runs():
+def test_a_failed_sweep_is_said_and_the_same_thread_goes_on():
     lines, calls = [], []
 
     def failing(folder, keep):
-        calls.append(1)
+        calls.append(threading.current_thread().ident)
         raise PermissionError('denied')
 
-    real = temp_outputs.sweep
-    temp_outputs.sweep = failing
-    try:
-        temp_outputs.every(lines.append, interval=0.1, keep=0, folder='/unused')
-        deadline = time.time() + 5
-        while len(calls) < 2 and time.time() < deadline:
-            time.sleep(0.05)
-    finally:
-        temp_outputs.sweep = real
-    assert len(calls) >= 2 and any('sweep failed' in line for line in lines)
+    with mock.patch.object(temp_outputs, 'sweep', failing):
+        thread = temp_outputs.every(lines.append, interval=0.1, keep=0, folder='/unused')
+        try:
+            deadline = time.time() + 5
+            while len(calls) < 2 and time.time() < deadline:
+                time.sleep(0.05)
+        finally:
+            thread.stop.set()
+            thread.join(5)
+    assert len(calls) >= 2 and set(calls) == {thread.ident}
+    assert any('sweep failed' in line for line in lines)
+
+
+def test_a_folder_changed_lately_stays_whatever_its_mtime():
+    '''Age is the later of mtime and ctime: a folder whose mtime was set back but that changed now stays.'''
+    with tempfile.TemporaryDirectory() as folder:
+        path = made(folder, 'seethrough_out_moved/', 'seethrough_output.psd')
+        old = time.time() - 2 * HOUR
+        os.utime(path, (old, old))
+        assert temp_outputs.sweep(folder, keep=HOUR) == []
+        assert os.path.exists(path)
+
+
+def test_a_folder_that_cannot_be_removed_is_not_said_removed():
+    with tempfile.TemporaryDirectory() as folder:
+        made(folder, 'seethrough_out_stuck/', 'x.psd')
+        with mock.patch.object(temp_outputs.shutil, 'rmtree', lambda path, ignore_errors=False: None):
+            assert temp_outputs.sweep(folder, keep=HOUR, now=time.time() + 2 * HOUR) == []
 
 
 def test_files_outlast_every_job_that_can_still_use_them():
+    # RIG_JOB_SECONDS is the rig service's job deadline, copied by hand; this keeps KEEP_SECONDS tied to it.
     assert temp_outputs.KEEP_SECONDS >= 2 * temp_outputs.RIG_JOB_SECONDS == 6 * HOUR
     assert temp_outputs.EVERY_SECONDS <= HOUR
+    # The endpoints' own folders go sooner, yet long after the longest call (300 s on the GPU).
+    assert 10 * 300 <= temp_outputs.OWN_SECONDS < temp_outputs.KEEP_SECONDS
 
 
 def test_the_app_hands_gradio_the_schedule_and_starts_the_sweep():
     import test_contract
 
-    sweeps = lambda: sum(t.name == 'temp-outputs' for t in threading.enumerate())
-    before = sweeps()
     app = test_contract.load_app()
     assert app.demo.delete_cache == (temp_outputs.EVERY_SECONDS, temp_outputs.KEEP_SECONDS)
-    assert sweeps() == before + 1
+    assert app._temp_sweep.name == 'temp-outputs' and app._temp_sweep.is_alive()
 
 
 def test_gradio_removes_its_copies_of_answers_after_keep_seconds():
-    '''What delete_cache=(.., KEEP_SECONDS) does with a returned file: kept while young, gone once old.'''
+    '''
+    What delete_cache=(.., KEEP_SECONDS) does with a returned file: kept while young, gone once old.
+    Gradio's own ageing, called directly; that the served app schedules it is Gradio's (routes.py lifespan).
+    '''
     import gradio as gr
     from gradio import route_utils
     from gradio.route_utils import delete_files_created_by_app

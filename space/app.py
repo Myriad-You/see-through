@@ -325,9 +325,10 @@ def gpu_queue(**own):
     return dict(concurrency_id="gpu", concurrency_limit=GPU_AT_ONCE) if GPU_QUEUE else own
 
 
-# Answers' files, Gradio's copies and this app's own folders alike, stay
-# temp_outputs.KEEP_SECONDS for callers to fetch, then go (temp_outputs.py).
-temp_outputs.every(_log)
+# Gradio's copies of answers and uploads, which callers fetch and pass back,
+# stay temp_outputs.KEEP_SECONDS; the endpoints' own folders, which no caller
+# sees, temp_outputs.OWN_SECONDS (temp_outputs.py).
+_temp_sweep = temp_outputs.every(_log)
 with gr.Blocks(title="See-through: Layer Decomposition",
                delete_cache=(temp_outputs.EVERY_SECONDS, temp_outputs.KEEP_SECONDS)) as demo:
     # Every endpoint's last output: {"gpu_ms": n} (metered.py).

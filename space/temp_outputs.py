@@ -2,25 +2,33 @@
 How long an answer's files stay on the Space's disk, and the sweep that
 clears this app's own temp folders.
 
-Gradio keeps a copy of every file an endpoint returns, and every upload, in
-its cache (/tmp/gradio); app.py hands it KEEP_SECONDS and EVERY_SECONDS as
-gr.Blocks(delete_cache=...), so those copies go KEEP_SECONDS after they were
-made (or last handed out again). Gradio knows nothing of the folders the
-endpoints write their results in before it copies them (tempfile.mkdtemp,
-prefix seethrough_), nor of a call's scratch folder left behind when its
-process is killed: sweep() clears those on the same schedule.
+Callers fetch an answer's files by the URLs in it, which point at Gradio's
+copies in its cache (/tmp/gradio), as do uploads. Myriad's rig service also
+names them again later: it remembers each file it sent or fetched (by its
+bytes) for the rest of the job, checks the file is still there, and passes
+its path back as a later call's input instead of uploading it again (a
+figure's decompositions go back into the turn checks and the keyforms fit,
+after drawings that can take hours). All of that happens before the job's
+deadline, three hours after it was first picked up (RIG_JOB_SECONDS, copied
+from rig-server's routes/jobs.rs: raise it with that); a file gone by then is
+uploaded again, but one that goes between that check and the Space reading
+it fails the call.
 
-Callers fetch an answer's files by the URLs in it, after the call is over,
-and Myriad's rig service names them again later: it remembers each file it
-sent or fetched (by its bytes) for the rest of the job, checks the file is
-still there, and passes its path back as a later call's input instead of
-uploading it again (a figure's decompositions go back into the turn checks
-and the keyforms fit, after drawings that can take hours). All of that
-happens before the job's deadline, three hours after it was first picked up
-(rig-server, routes/jobs.rs); a file gone by then is uploaded again, but one
-that goes between that check and the Space reading it fails the call.
-KEEP_SECONDS is twice that deadline, so no file a job can still use is
-removed; a sweep every hour puts the most a file stays at seven hours.
+So app.py hands Gradio delete_cache=(EVERY_SECONDS, KEEP_SECONDS): each hour
+its copies older than KEEP_SECONDS, twice that deadline, go. Gradio ages a
+file by the later of its ctime and mtime, and (6.33.0) touches a cached copy
+when it hands it out again, so a file a job can still use is at most three
+hours old. On a clean shutdown Gradio also removes every copy it made, of
+any age: a restarted Space or worker starts with none, and the rig service
+uploads again.
+
+The endpoints first write their results in folders of their own
+(tempfile.mkdtemp, prefix seethrough_), which Gradio copies from and knows
+nothing of; a killed call leaves its scratch folder there too. No caller sees
+those paths, so sweep() clears them, on the same schedule, once OWN_SECONDS
+old: far longer than any call takes (ZeroGPU stops one at 120-300 s; the rig
+service's own GPU worker sets no limit, so a call running past an hour there
+would lose its scratch folder).
 """
 import os
 import shutil
@@ -31,12 +39,15 @@ import time
 # The rig service's job deadline (see above), and how long an answer's files stay.
 RIG_JOB_SECONDS = 3 * 60 * 60
 KEEP_SECONDS = 2 * RIG_JOB_SECONDS
+# How long the endpoints' own folders stay (the longest call is a few minutes).
+OWN_SECONDS = 60 * 60
 # How often both sweeps run.
 EVERY_SECONDS = 60 * 60
 # Every temp folder this app's endpoints make starts with this.
 PREFIX = "seethrough_"
 # Under the same prefix but not an output: the tag embeddings' cache
-# (tag_embeds.py), a file meant to last as long as the worker, and its own partials.
+# (tag_embeds.py), meant to last as long as the worker. They are files, which
+# sweep() leaves anyway; named here so that stays so.
 KEPT = ("seethrough_tag_embeds_",)
 
 
@@ -44,11 +55,11 @@ def sweep(folder=None, keep=None, now=None):
     """
     Removes this app's temp folders in folder (the temp folder) made or last
     changed more than keep seconds ago (the later of mtime and ctime, as
-    Gradio ages its cache); returns their names. Files, and folders of other
-    prefixes, stay. A call writes its folder within minutes; keep is hours.
+    Gradio ages its cache); returns the names of those removed. Files, and
+    folders of other prefixes, stay.
     """
     folder = folder or tempfile.gettempdir()
-    keep = KEEP_SECONDS if keep is None else keep
+    keep = OWN_SECONDS if keep is None else keep
     now = time.time() if now is None else now
     removed = []
     try:
@@ -67,25 +78,30 @@ def sweep(folder=None, keep=None, now=None):
         except OSError:  # removed meanwhile
             continue
         shutil.rmtree(entry.path, ignore_errors=True)
-        removed.append(entry.name)
+        if not os.path.lexists(entry.path):
+            removed.append(entry.name)
     return sorted(removed)
 
 
-def every(log, interval=None, keep=None, folder=None):
-    """A daemon thread that sweeps every interval seconds (the first after one interval)."""
+def every(log, interval=None, keep=None, folder=None, stop=None):
+    """
+    A daemon thread that sweeps every interval seconds (the first after one
+    interval), until stop (a threading.Event, also thread.stop) is set.
+    """
     interval = EVERY_SECONDS if interval is None else interval
+    stop = stop or threading.Event()
 
     def loop():
-        while True:
-            time.sleep(interval)
+        while not stop.wait(interval):
             try:
                 removed = sweep(folder, keep)
             except Exception as error:  # the next round tries again
                 log(f"Temp folders: sweep failed ({error!r})")
                 continue
             if removed:
-                log(f"Temp folders: removed {len(removed)} older than {KEEP_SECONDS if keep is None else keep}s")
+                log(f"Temp folders: removed {len(removed)} older than {OWN_SECONDS if keep is None else keep}s")
 
     thread = threading.Thread(target=loop, name="temp-outputs", daemon=True)
+    thread.stop = stop
     thread.start()
     return thread
